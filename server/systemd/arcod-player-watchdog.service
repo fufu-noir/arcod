@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover an unresponsive ARCOD player
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=PM2_HOME=/root/.pm2
+RuntimeDirectory=arcod-player-watchdog
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/sbin/arcod-player-watchdog
+TimeoutStartSec=25

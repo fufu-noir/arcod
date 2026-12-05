@@ -1,14 +1,15 @@
+import { NextRequest } from 'next/server';
 import z from 'zod';
+import { buildBackendHeaders } from '@/lib/server/backend-headers';
 
 const searchParamsSchema = z.object({
-    q: z.string().min(1, 'Query is required'),
+    q: z.string().min(1, 'Query is required').max(200),
     limit: z.coerce.number().int().min(1).max(20).default(5)
 });
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_AWS_API_URL;
+const BACKEND_URL = process.env.INTERNAL_API_URL;
 
-export async function GET(request: Request) {
-    const country = request.headers.get('Token-Country');
+export async function GET(request: NextRequest) {
     const params = Object.fromEntries(new URL(request.url).searchParams.entries());
 
     try {
@@ -18,8 +19,7 @@ export async function GET(request: Request) {
         url.searchParams.set('q', q);
         url.searchParams.set('limit', String(limit));
 
-        const headers: Record<string, string> = {};
-        if (country) headers['token-country'] = country;
+        const headers = buildBackendHeaders(request, url);
 
         const res = await fetch(url.toString(), { headers });
         const data = await res.json();

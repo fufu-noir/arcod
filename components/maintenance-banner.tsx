@@ -5,8 +5,6 @@ import { usePathname } from 'next/navigation';
 import { AlertTriangle } from 'lucide-react';
 import axios from 'axios';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_AWS_API_URL;
-
 export default function MaintenanceBanner() {
     const [enabled, setEnabled] = useState(false);
     const [message, setMessage] = useState('');
@@ -17,10 +15,10 @@ export default function MaintenanceBanner() {
 
         const check = async () => {
             try {
-                const res = await axios.get(`${API_BASE_URL}/admin/maintenance`);
+                const res = await axios.get('/api/site-status');
                 if (mounted) {
-                    setEnabled(res.data.enabled);
-                    setMessage(res.data.message || '');
+                    setEnabled(!!res.data.maintenance?.enabled);
+                    setMessage(res.data.maintenance?.message || '');
                 }
             } catch {
                 // Server unreachable — don't show banner

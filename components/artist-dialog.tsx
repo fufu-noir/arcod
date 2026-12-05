@@ -1,13 +1,16 @@
+import { lockPageScroll } from '@/lib/page-scroll-lock';
+import { DiscographyContentFilter } from '@/lib/discography-filter';
 import axios from 'axios';
 import Image from 'next/image';
-import React, { useEffect, useState, useCallback, memo } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useId, memo } from 'react';
 import ReleaseCard from './release-card';
-import { Button } from './ui/button';
-import { ArrowLeftIcon, Disc3Icon, DiscAlbumIcon, DownloadIcon, Loader2Icon, LucideIcon, RadioTowerIcon, SearchIcon, UsersIcon } from 'lucide-react';
+import { ArtistDownloadMenu } from './artist-download-menu';
+import { ArrowLeftIcon, Disc3Icon, DiscAlbumIcon, Loader2Icon, LucideIcon, RadioTowerIcon, SearchIcon, UsersIcon } from 'lucide-react';
 import { downloadArtistDiscographyUnified } from '@/lib/unified-download-job';
 import { useDownloadMode } from '@/lib/download-mode-provider';
-import { motion, AnimatePresence } from 'framer-motion';
-import { parseArtistAlbumData, parseArtistData, QobuzArtist, QobuzArtistResults } from '@/lib/qobuz-dl';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { getCatalogRequestHeaders, parseArtistAlbumData, parseArtistData, QobuzArtist, QobuzArtistResults } from '@/lib/qobuz-dl';
+import { errorCode } from '@/lib/error-codes';
 
 import { useFFmpeg } from '@/lib/ffmpeg-provider';
 import { useSettings } from '@/lib/settings-provider';
@@ -50,6 +53,13 @@ export const artistReleaseCategories: CategoryType[] = [
 const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open: boolean) => void; artist: QobuzArtist }) => {
     const [artistResults, setArtistResults] = useState<QobuzArtistResults | null>(null);
     const [activeCategory, setActiveCategory] = useState<CategoryType['value']>('album');
+    const categoryIndicatorId = useId();
+    const reducedMotion = useReducedMotion();
+    const [contentFilter, setContentFilter] = useState<DiscographyContentFilter>('all');
+    const [preparingDownload, setPreparingDownload] = useState<CategoryType['value'] | 'all' | null>(null);
+    const preparingDownloadRef = useRef(false);
+    const preparationController = useRef<AbortController | null>(null);
+    useEffect(() => () => preparationController.current?.abort(), []);
     const [searchQuery, setSearchQuery] = useState<string>('');
     const { country } = useCountry();
     const { toast } = useToast();
@@ -59,7 +69,7 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
     const getArtistData = useCallback(async () => {
         if (artistResults) return;
         try {
-            const response = await axios.get(`/api/get-artist`, { params: { artist_id: artist.id }, headers: { 'Token-Country': country } });
+            const response = await axios.get(`/api/get-artist`, { params: { artist_id: artist.id }, headers: await getCatalogRequestHeaders(country) });
             const parsed = parseArtistData(response.data.data);
             // /artist/page returns a curated limited set — reset all categories to empty
             // so getReleasesList loads the full catalog via lazy loading
@@ -73,7 +83,7 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
             }
             setArtistResults(parsed);
         } catch {
-            toast({ title: 'Error', description: 'Could not fetch artist data, check your token' });
+            toast({ title: 'Error', description: errorCode('Could not fetch artist data, check your token') });
         }
     }, [artistResults, artist.id, country, toast]);
 
@@ -87,7 +97,7 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
                     limit: 20,
                     release_type: searchField
                 },
-                headers: { 'Token-Country': country }
+                headers: await getCatalogRequestHeaders(country)
             });
             const newItems = (response.data.data?.items || []).map((release: any) => {
                 try { return parseArtistAlbumData(release); } catch { return release; }
@@ -126,28 +136,37 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
     }, [artist.id, country]);
 
     useEffect(() => {
-        if (open) {
-            getArtistData();
-            // Calculate scrollbar width to prevent layout shift
-            const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-            document.body.style.overflow = 'hidden';
-            document.body.style.paddingRight = `${scrollbarWidth}px`;
-            document.documentElement.style.overflow = 'hidden';
-        } else {
-            document.body.style.overflow = '';
-            document.body.style.paddingRight = '';
-            document.documentElement.style.overflow = '';
-        }
-        return () => {
-            document.body.style.overflow = '';
-            document.body.style.paddingRight = '';
-            document.documentElement.style.overflow = '';
-        };
+        if (open) getArtistData();
     }, [open, getArtistData]);
+
+    useEffect(() => {
+        // Closed card instances must never unlock another artist's page.
+        if (!open) return;
+        return lockPageScroll();
+    }, [open]);
 
     const { setStatusBar } = useStatusBar();
     const { ffmpegState } = useFFmpeg();
     const { mode } = useDownloadMode();
+
+    const downloadCategory = async (category: CategoryType['value'] | 'all') => {
+        if (!artistResults || preparingDownloadRef.current) return;
+        preparingDownloadRef.current = true;
+        const controller = new AbortController();
+        preparationController.current = controller;
+        setPreparingDownload(category);
+        try {
+            await downloadArtistDiscographyUnified(
+                artistResults, setArtistResults, fetchMore, category,
+                setStatusBar, settings, toast, ffmpegState, mode, country, contentFilter, controller.signal
+            );
+        } catch (error) {
+            if (!controller.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')) toast({ title: 'Error', description: errorCode(error) });
+        } finally {
+            preparingDownloadRef.current = false;
+            setPreparingDownload(null);
+        }
+    };
 
     const qobuzImage = artist.image?.large || artist.image?.small ||
         (artistResults?.artist.images.portrait ?
@@ -158,7 +177,7 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
     useEffect(() => {
         if (!open || !artist?.name) return;
         let cancelled = false;
-        const url = `${process.env.NEXT_PUBLIC_AWS_API_URL}/artist-image?name=${encodeURIComponent(artist.name)}`;
+        const url = `/api/artist-image?name=${encodeURIComponent(artist.name)}`;
         fetch(url)
             .then(r => r.ok ? r.json() : null)
             .then(data => { if (!cancelled && data) setDeezerArtistImage(data.imageUrl || null); })
@@ -178,7 +197,7 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.2 }}
-                    className='fixed inset-0 z-[15] bg-background'
+                    className='fixed inset-0 z-[15] overflow-hidden bg-background'
                 >
                     {/* Background blur image */}
                     {artistImage && (
@@ -193,7 +212,7 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
                     )}
 
                     {/* Scrollable content */}
-                    <div className='relative z-10 h-full overflow-y-auto'>
+                    <div className='relative z-10 h-full overflow-x-hidden overflow-y-auto overscroll-contain'>
                         <div className='w-full mx-auto max-w-[1600px] px-4 md:px-6 pt-20 md:pt-24'>
 
                             {/* Header */}
@@ -212,7 +231,7 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
                                 initial={{ opacity: 0, y: 20 }}
                                 animate={{ opacity: 1, y: 0 }}
                                 transition={{ delay: 0.1 }}
-                                className='flex flex-col md:flex-row items-center md:items-end gap-6 md:gap-8 py-8 md:py-12'
+                                className='flex flex-col md:flex-row items-center md:items-start gap-6 md:gap-8 py-8 md:py-12'
                             >
                                 {/* Artist Image */}
                                 <div className='relative w-48 h-48 md:w-64 md:h-64 rounded-full overflow-hidden shadow-2xl border-4 border-primary/20 shrink-0'>
@@ -231,34 +250,20 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
                                 </div>
 
                                 {/* Artist Info */}
-                                <div className='flex-1 text-center md:text-left'>
+                                <div className='min-w-0 w-full flex-1 text-center md:pt-12 md:text-left'>
                                     <p className='text-sm font-medium text-primary mb-2'>ARTIST</p>
                                     <h1 className='text-4xl md:text-6xl font-black mb-4 tracking-tight'>{artist.name}</h1>
 
 
-                                    {/* Download All Button */}
                                     {artistResults && (
-                                        <Button
-                                            size='lg'
-                                            className='gap-2 rounded-full px-8'
-                                            onClick={() => {
-                                                downloadArtistDiscographyUnified(
-                                                    artistResults,
-                                                    setArtistResults,
-                                                    fetchMore,
-                                                    'all',
-                                                    setStatusBar,
-                                                    settings,
-                                                    toast,
-                                                    ffmpegState,
-                                                    mode,
-                                                    country
-                                                );
-                                            }}
-                                        >
-                                            <DownloadIcon className='w-5 h-5' />
-                                            Download Discography
-                                        </Button>
+                                        <ArtistDownloadMenu
+                                            categories={artistReleaseCategories}
+                                            preparing={preparingDownload}
+                                            onCancelPreparation={() => preparationController.current?.abort()}
+                                            contentFilter={contentFilter}
+                                            onFilterChange={setContentFilter}
+                                            onDownload={category => void downloadCategory(category)}
+                                        />
                                     )}
                                 </div>
                             </motion.div>
@@ -271,7 +276,7 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
                                 className='flex flex-col sm:flex-row gap-4 pb-4 mb-6 border-b border-border/50'
                             >
                                 {/* Category buttons */}
-                                <div className='flex gap-2 overflow-x-auto flex-1'>
+                                <motion.div layoutScroll className='relative isolate flex gap-2 overflow-x-auto flex-1' role='group' aria-label='Release categories'>
                                     {artistReleaseCategories.map((category) => {
                                         const rel = artistResults?.artist?.releases?.[category.value];
                                         // Hide tab only when confirmed empty: loaded at least once and no items
@@ -282,20 +287,30 @@ const ArtistDialog = ({ open, setOpen, artist }: { open: boolean; setOpen: (open
                                         return (
                                             <button
                                                 key={category.value}
+                                                type='button'
+                                                aria-pressed={activeCategory === category.value}
                                                 onClick={() => setActiveCategory(category.value)}
                                                 className={cn(
-                                                    'flex items-center gap-2 px-4 py-2 rounded-full font-medium text-sm whitespace-nowrap transition-all',
+                                                    'relative flex shrink-0 items-center gap-2 px-4 py-2 rounded-full font-medium text-sm whitespace-nowrap transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary',
                                                     activeCategory === category.value
-                                                        ? 'bg-primary text-primary-foreground'
+                                                        ? 'text-primary-foreground'
                                                         : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground'
                                                 )}
                                             >
-                                                <category.icon className='w-4 h-4' />
-                                                {category.label}
+                                                {activeCategory === category.value && (
+                                                    <motion.span
+                                                        layoutId={categoryIndicatorId}
+                                                        aria-hidden='true'
+                                                        className='pointer-events-none absolute inset-0 z-0 rounded-full bg-primary'
+                                                        transition={{ duration: reducedMotion ? 0 : 0.3, ease: [0.22, 1, 0.36, 1] }}
+                                                    />
+                                                )}
+                                                <category.icon className='relative z-10 w-4 h-4' />
+                                                <span className='relative z-10'>{category.label}</span>
                                             </button>
                                         );
                                     })}
-                                </div>
+                                </motion.div>
 
                                 {/* Search input */}
                                 <div className='relative'>

@@ -2,6 +2,10 @@
  * Sonos Routes — local SOAP control for Sonos speakers.
  */
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { authenticateRequest } from '../auth/supabase.js';
+import { config } from '../config.js';
+import { isUserBlocked } from '../db/client.js';
+import { checkGenericRouteRateLimit, getClientIP } from '../services/antibot.js';
 
 interface SonosPlayBody {
     audioUrl?: string;
@@ -54,8 +58,8 @@ function isPrivateIPv4(ip: string): boolean {
 
 function assertValidAudioUrl(audioUrl: string): URL {
     const url = new URL(audioUrl);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error('Audio URL must use http or https');
+    if (url.protocol !== 'https:' || url.hostname !== 'api.arcod.xyz' || url.pathname !== '/v2/stream/play') {
+        throw new Error('Audio URL must be an ARCOD stream URL');
     }
     return url;
 }
@@ -129,8 +133,8 @@ function validateSonosIp(sonosIp: string | undefined, reply: FastifyReply): sono
         return false;
     }
 
-    if (!isPrivateIPv4(sonosIp.trim())) {
-        reply.code(400).send({ error: 'sonosIp must be a private local IPv4 address' });
+    if (!isPrivateIPv4(sonosIp.trim()) || !config.sonos.allowedIps.includes(sonosIp.trim())) {
+        reply.code(403).send({ error: 'Sonos device is not allowed' });
         return false;
     }
 
@@ -179,7 +183,11 @@ async function handleSonosPlay(req: FastifyRequest<{ Body: SonosPlayBody }>, rep
     try {
         assertValidAudioUrl(audioUrl);
     } catch {
-        return reply.code(400).send({ error: 'audioUrl must be a valid http(s) URL' });
+        return reply.code(400).send({ error: 'Invalid ARCOD stream URL' });
+    }
+
+    if ((title && title.length > 300) || (artist && artist.length > 300)) {
+        return reply.code(400).send({ error: 'Track metadata is too long' });
     }
 
     if (!validateSonosIp(sonosIp, reply)) return;
@@ -299,8 +307,35 @@ async function handleSonosControl(req: FastifyRequest<{ Body: SonosControlBody }
 }
 
 export async function sonosRoutes(fastify: FastifyInstance) {
+    fastify.addHook('preHandler', async (req, reply) => {
+        if (!req.url.split('?')[0]?.match(/^\/(v2|api)\/sonos\//)) return;
+        if (!config.sonos.enabled || config.sonos.allowedIps.length === 0) {
+            return reply.code(503).send({ error: 'Sonos server control is disabled' });
+        }
+
+        const user = await authenticateRequest(req.headers.authorization || '');
+        if (!user && !(req as any).trustedProxy) return reply.code(401).send({ error: 'Authentication required' });
+        if (user && !user.emailVerified) return reply.code(401).send({ error: 'Authentication required' });
+        if (user && isUserBlocked(user.uid, user.email).blocked) return reply.code(403).send({ error: 'Access denied' });
+
+        const limit = checkGenericRouteRateLimit({
+            bucket: 'sonos',
+            userId: user?.uid || `anon-${getClientIP(req)}`,
+            userEmail: user?.email || '',
+            ip: getClientIP(req),
+            userPerMinute: 30,
+            userPerHour: 300,
+            ipPerMinute: 60,
+            ipPerHour: 600,
+        });
+        if (!limit.allowed) {
+            if (limit.retryAfterSeconds) reply.header('Retry-After', String(limit.retryAfterSeconds));
+            return reply.code(429).send({ error: 'Too many Sonos commands' });
+        }
+    });
+
     fastify.post('/v2/sonos/play', handleSonosPlay);
     fastify.post('/v2/sonos/control', handleSonosControl);
-    fastify.post('/api/sonos/play', handleSonosPlay);
-    fastify.post('/api/sonos/control', handleSonosControl);
+    fastify.post('/api/sonos/play', async (_req, reply) => reply.code(410).send({ error: 'Legacy Sonos route is disabled' }));
+    fastify.post('/api/sonos/control', async (_req, reply) => reply.code(410).send({ error: 'Legacy Sonos route is disabled' }));
 }

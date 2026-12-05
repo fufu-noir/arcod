@@ -22,7 +22,12 @@ export interface DownloadRequestV2 {
     zipName?: string;
     trackName?: string;
     country?: string;
-    source?: 'qobuz';
+    source?: 'qobuz' | 'qobuz-local' | 'tidal' | 'tidal-local';
+}
+
+export interface LocalLibraryRequestV2 extends DownloadRequestV2 {
+    fileName: string;
+    fileSize?: number;
 }
 
 export interface DownloadStatusV2 {
@@ -37,6 +42,7 @@ export interface DownloadStatusV2 {
     albumTitle: string;
     artistName: string;
     coverUrl: string;
+    claimedBy?: string;
 }
 
 export interface CreateDownloadResponseV2 {
@@ -45,6 +51,7 @@ export interface CreateDownloadResponseV2 {
 }
 
 export interface DownloadStatusRequestOptions {
+    signal?: AbortSignal;
     authToken?: string;
     accessToken?: string;
 }
@@ -64,6 +71,9 @@ export async function createDownloadV2(
     request: DownloadRequestV2,
     authToken?: string
 ): Promise<CreateDownloadResponseV2> {
+    if (process.env.NEXT_PUBLIC_CLOUD_DOWNLOADS_DISABLED === 'true') {
+        throw new Error('Cloud downloads are unavailable. Please download this item again in Local mode.');
+    }
     const key = `${request.albumId}-${request.trackId || 'full'}`;
 
     if (activeDownloads.has(key)) {
@@ -85,6 +95,16 @@ export async function createDownloadV2(
     }
 }
 
+export async function createLocalLibraryEntry(
+    request: LocalLibraryRequestV2,
+    authToken?: string
+): Promise<{ id: string; hasFile: boolean }> {
+    const response = await axios.post('/api/v2/downloads/local', request, {
+        headers: authToken ? { Authorization: authToken } : {}
+    });
+    return response.data;
+}
+
 /**
  * Get current status of a download job
  */
@@ -103,7 +123,7 @@ export async function getDownloadStatusV2(
     }
 
     const response = await axios.get(`/api/v2/downloads/${jobId}`, {
-        headers
+        headers, signal: options?.signal
     });
     return response.data;
 }
@@ -123,7 +143,7 @@ export async function getDownloadUrlV2(
     }
 
     const response = await axios.post(`/api/v2/downloads/${jobId}/url`, {}, {
-        headers
+        headers, signal: options?.signal
     });
 
     return response.data;
@@ -145,11 +165,12 @@ export async function waitForDownloadV2(
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (signal?.aborted) {
-            throw new Error('Cancelled');
+            throw new DOMException('Cancelled', 'AbortError');
         }
 
         try {
-            const status = await getDownloadStatusV2(jobId, options);
+            const status = await getDownloadStatusV2(jobId, { ...options, signal });
+            signal?.throwIfAborted();
             consecutiveErrors = 0; // Reset on success
 
             if (onProgress) {
@@ -168,9 +189,10 @@ export async function waitForDownloadV2(
                 throw new Error(`Download cancelled: ${status.error || 'Cancelled'}`);
             }
 
-            await new Promise(resolve => setTimeout(resolve, pollInterval));
+            await abortableDelay(pollInterval, signal);
 
         } catch (err: any) {
+            signal?.throwIfAborted();
             if (err.message === 'Cancelled') throw err;
 
             // If the error comes from a failed/cancelled status, propagate it
@@ -185,7 +207,7 @@ export async function waitForDownloadV2(
                 throw new Error('Server error — too many consecutive failures. Please try again.');
             }
 
-            await new Promise(resolve => setTimeout(resolve, pollInterval * 2));
+            await abortableDelay(pollInterval * 2, signal);
         }
     }
 
@@ -196,13 +218,7 @@ export async function waitForDownloadV2(
  * Trigger a file download in the browser
  */
 export function downloadFile(url: string, fileName: string): void {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    setTimeout(() => document.body.removeChild(link), 100);
+    window.location.href = url;
 }
 
 export function formatFileSize(bytes: number): string {
@@ -249,4 +265,22 @@ export function extractTrackInfoForV2(track: any, album: any): Partial<DownloadR
         releaseDate: album?.release_date_original,
         tracksCount: 1
     };
+}
+
+export function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        const abort = () => { clearTimeout(timer); reject(signal?.reason); };
+        const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, ms);
+        signal?.addEventListener('abort', abort, { once: true });
+    });
+}
+export async function cancelDownloadV2(jobId: string, options?: DownloadStatusRequestOptions) {
+    await axios.post(`/api/v2/downloads/${encodeURIComponent(jobId)}/cancel`, {}, {
+        timeout: 15000,
+        headers: {
+            ...(options?.authToken ? { Authorization: options.authToken } : {}),
+            ...(options?.accessToken ? { 'X-Download-Token': options.accessToken } : {})
+        }
+    });
 }

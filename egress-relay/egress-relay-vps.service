@@ -1,0 +1,24 @@
+[Unit]
+Description=ARCOD loopback relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=true
+WorkingDirectory=/opt/egress-relay
+EnvironmentFile=/opt/egress-relay/.env
+ExecStart=/usr/bin/node /opt/egress-relay/relay.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

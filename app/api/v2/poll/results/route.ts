@@ -1,10 +1,12 @@
 /**
  * API Route: Poll Results
- * Proxies to AWS Lambda poll results endpoint
+ * Proxies to the ARCOD backend poll results endpoint
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { getTrustedClientIp } from '@/lib/server/client-ip';
+import { signBackendRequest } from '@/lib/server/api-proxy-signature';
 
-const AWS_API_URL = process.env.NEXT_PUBLIC_AWS_API_URL || process.env.AWS_API_URL || '';
+const BACKEND_URL = process.env.INTERNAL_API_URL || '';
 
 export async function GET(request: NextRequest) {
     try {
@@ -21,14 +23,25 @@ export async function GET(request: NextRequest) {
         // Forward auth header if present (to check user's existing vote)
         const authHeader = request.headers.get('Authorization') || request.headers.get('authorization');
 
+        const url = new URL(`${BACKEND_URL}/v2/poll/results`);
+        url.searchParams.set('pollId', pollId);
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const clientIp = getTrustedClientIp(request);
         const headers: Record<string, string> = {
             'Content-Type': 'application/json',
+            'X-Arcod-Proxy': 'web',
+            'X-Arcod-Proxy-Timestamp': timestamp,
+            'X-Arcod-Proxy-Signature': signBackendRequest('GET', `${url.pathname}${url.search}`, timestamp),
         };
         if (authHeader) {
             headers['Authorization'] = authHeader;
         }
+        if (clientIp) {
+            headers['X-Forwarded-For'] = clientIp;
+            headers['X-Real-IP'] = clientIp;
+        }
 
-        const response = await fetch(`${AWS_API_URL}/v2/poll/results?pollId=${encodeURIComponent(pollId)}`, {
+        const response = await fetch(url.toString(), {
             method: 'GET',
             headers,
         });

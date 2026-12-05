@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -13,15 +14,14 @@ import ArcodLogo from "./arcod-logo";
 import { motion, AnimatePresence } from "framer-motion";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { checkUserStatus, removeFirebaseId } from "@/lib/migration-helpers";
 
-type AuthStep = 'choose' | 'email-input' | 'migrated-code' | 'password-input' | 'signup' | 'confirm-signup';
+type AuthStep = 'choose' | 'email-input' | 'password-input' | 'signup' | 'confirm-signup';
 type ConfirmationSource = 'signup' | 'existing';
 type SignupSource = 'email' | 'password';
 const LEGAL_ACCEPTANCE_ERROR = "Please accept the Terms of Use and Privacy Policy to continue.";
 
 const LoginView = () => {
-    const { signInWithGoogle, signInWithEmail, signUpWithEmail, sendResetCode, confirmPasswordReset, confirmSignUpWithCode, resendSignUpCode, continueAsGuest } = useAuth();
+    const { signInWithGoogle, signInWithEmail, signUpWithEmail, confirmSignUpWithCode, resendSignUpCode, continueAsGuest } = useAuth();
     const [acceptedTerms, setAcceptedTerms] = useState(false);
     const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
     const [termsOpen, setTermsOpen] = useState(false);
@@ -30,13 +30,11 @@ const LoginView = () => {
     const [step, setStep] = useState<AuthStep>('choose');
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
-    const [resetCode, setResetCode] = useState("");
     const [signupCode, setSignupCode] = useState("");
     const [newPassword, setNewPassword] = useState("");
     const [confirmNewPassword, setConfirmNewPassword] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(false);
-    const [codeSent, setCodeSent] = useState(false);
     const [cooldown, setCooldown] = useState(0);
     const [confirmationSource, setConfirmationSource] = useState<ConfirmationSource>('signup');
     const [signupSource, setSignupSource] = useState<SignupSource>('email');
@@ -80,92 +78,21 @@ const LoginView = () => {
             return;
         }
         setError(null);
-        setIsLoading(true);
-
-        try {
-            const { userExists, isMigratedUser, isConfirmed } = await checkUserStatus(email);
-            if (!userExists) {
-                setSignupSource('email');
-                setConfirmationSource('signup');
-                setStep('signup');
-            } else if (isMigratedUser) {
-                setStep('migrated-code');
-            } else if (!isConfirmed) {
-                setConfirmationSource('existing');
-                setSignupCode("");
-                setCodeSent(false);
-                setCooldown(0);
-                setNewPassword("");
-                setConfirmNewPassword("");
-                setStep('confirm-signup');
-            } else {
-                setStep('password-input');
-            }
-        } catch {
-            setStep('password-input');
-        } finally {
-            setIsLoading(false);
-        }
+        // Do not disclose whether an email belongs to an existing account before login.
+        // Signup and password recovery remain available from the password step.
+        setStep('password-input');
     };
 
     const goToSignup = () => {
         setError(null);
         setPassword("");
-        setResetCode("");
         setSignupCode("");
-        setCodeSent(false);
         setCooldown(0);
         setNewPassword("");
         setConfirmNewPassword("");
         setSignupSource('password');
         setConfirmationSource('signup');
         setStep('signup');
-    };
-
-    const handleSendCode = async () => {
-        if (!requireLegalAcceptance()) return;
-        if (cooldown > 0) return;
-        setIsLoading(true);
-        try {
-            await sendResetCode(email);
-            setCodeSent(true);
-            setCooldown(60);
-            setError(null);
-        } catch (err: any) {
-            setError(err.message || "Failed to send code");
-        } finally {
-            setIsLoading(false);
-        }
-    };
-
-    const handleMigratedSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!requireLegalAcceptance()) return;
-        if (!resetCode || resetCode.length < 6) {
-            setError("Enter the 6-digit code");
-            return;
-        }
-        if (newPassword !== confirmNewPassword) {
-            setError("Passwords do not match");
-            return;
-        }
-        if (newPassword.length < 8) {
-            setError("Password must be at least 8 characters");
-            return;
-        }
-
-        setError(null);
-        setIsLoading(true);
-
-        try {
-            await confirmPasswordReset(email, resetCode, newPassword);
-            await removeFirebaseId(email);
-            await signInWithEmail(email, newPassword);
-        } catch (err: any) {
-            setError(err.message || "Failed to reset password");
-        } finally {
-            setIsLoading(false);
-        }
     };
 
     const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -179,13 +106,7 @@ const LoginView = () => {
         setIsLoading(true);
 
         try {
-            const result = await signInWithEmail(email, password);
-            if (result.requiresNewPassword) {
-                await sendResetCode(email);
-                setStep('migrated-code');
-                setCodeSent(true);
-                setCooldown(60);
-            }
+            await signInWithEmail(email, password);
         } catch (err: any) {
             const code = err?.code || err?.name;
             const message = String(err?.message || '').toLowerCase();
@@ -266,7 +187,6 @@ const LoginView = () => {
 
     const goBack = () => {
         setError(null);
-        setCodeSent(false);
         if (step === 'email-input') {
             setStep('choose');
             setEmail("");
@@ -274,10 +194,9 @@ const LoginView = () => {
             setStep(signupSource === 'password' ? 'password-input' : 'email-input');
             setNewPassword("");
             setConfirmNewPassword("");
-        } else if (step === 'password-input' || step === 'migrated-code') {
+        } else if (step === 'password-input') {
             setStep('email-input');
             setPassword("");
-            setResetCode("");
             setNewPassword("");
             setConfirmNewPassword("");
         } else if (step === 'confirm-signup') {
@@ -350,48 +269,6 @@ const LoginView = () => {
                     </div>
                 );
 
-            case 'migrated-code':
-                return (
-                    <form onSubmit={handleMigratedSubmit} className="space-y-4">
-                        <button type="button" onClick={goBack} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-                            <ArrowLeft className="w-4 h-4" /> Back
-                        </button>
-                        <h2 className="text-xl font-semibold">Reset Your Password</h2>
-                        <p className="text-sm text-muted-foreground">Your account was migrated. Set a new password to continue.</p>
-
-                        <div className="space-y-2">
-                            <div className="flex gap-2">
-                                <Input id="code" placeholder="123456" value={resetCode} onChange={(e) => setResetCode(e.target.value)} maxLength={6} className="flex-1" />
-                                <Button type="button" onClick={handleSendCode} disabled={cooldown > 0 || isLoading || !hasAcceptedLegalDocuments} variant="outline" className="gap-2">
-                                    <Send className="w-4 h-4" /> {cooldown > 0 ? `${cooldown}s` : 'Send Code'}
-                                </Button>
-                            </div>
-                            {codeSent && <p className="text-xs text-green-500">Code sent to {email}</p>}
-                        </div>
-
-                        <div className="space-y-2">
-                            <Label htmlFor="newPassword">New Password</Label>
-                            <div className="relative">
-                                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground w-5 h-5" />
-                                <Input id="newPassword" type="password" placeholder="••••••••" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="pl-10" />
-                            </div>
-                        </div>
-
-                        <div className="space-y-2">
-                            <Label htmlFor="confirmNewPassword">Confirm Password</Label>
-                            <div className="relative">
-                                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground w-5 h-5" />
-                                <Input id="confirmNewPassword" type="password" placeholder="••••••••" value={confirmNewPassword} onChange={(e) => setConfirmNewPassword(e.target.value)} className="pl-10" />
-                            </div>
-                        </div>
-
-                        {error && <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-sm">{error}</div>}
-                        <Button type="submit" size="lg" className="w-full" disabled={isLoading || !codeSent || !hasAcceptedLegalDocuments}>
-                            {isLoading ? <div className="w-5 h-5 border-2 border-current border-t-transparent rounded-full animate-spin" /> : "Set Password & Sign In"}
-                        </Button>
-                    </form>
-                );
-
             case 'password-input':
                 return (
                     <form onSubmit={handlePasswordSubmit} className="space-y-4">
@@ -401,7 +278,10 @@ const LoginView = () => {
                         <h2 className="text-xl font-semibold">Enter your password</h2>
                         <p className="text-sm text-muted-foreground">{email}</p>
                         <div className="space-y-2">
-                            <Label htmlFor="password">Password</Label>
+                            <div className="flex items-center justify-between">
+                                <Label htmlFor="password">Password</Label>
+                                <Link href="/auth/forgot-password" className="text-sm text-muted-foreground hover:text-foreground hover:underline">Forgot password?</Link>
+                            </div>
                             <div className="relative">
                                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground w-5 h-5" />
                                 <Input id="password" type="password" placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} className="pl-10" autoFocus />
@@ -500,6 +380,7 @@ const LoginView = () => {
                         {renderStep()}
                     </motion.div>
                 </AnimatePresence>
+                {step !== 'password-input' && <Link href="/auth/forgot-password" className="mt-5 block text-center text-sm text-muted-foreground hover:text-foreground hover:underline">Forgot password?</Link>}
                 <div className="space-y-3 pt-6 mt-6 border-t border-border/50">
                     <div className="flex items-start space-x-3">
                         <Checkbox id="terms" checked={acceptedTerms} onCheckedChange={(c) => setAcceptedTerms(c === true)} className="mt-1" />

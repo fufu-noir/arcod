@@ -1,0 +1,334 @@
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import "../assets/MEUB.otf";
+export { Theme }
+
+export struct Album {
+    title: string,
+    artist: string,
+    c1: color,
+    c2: color,
+}
+
+export struct Row {
+    items: [Album],
+}
+
+// ───────────────────────── Animated "futuristic" background ─────────────────────────
+// Port of the web .futuristic-background: faint grid, concentric arcs, twinkling stars.
+component FuturisticBackground inherits Rectangle {
+    // Drives the star twinkle. animation-tick() keeps the renderer awake every frame, so this is
+    // the knob to watch for CPU use (see README: it can be throttled or turned off in settings).
+    in property <bool> animated: true;
+    property <float> tick: root.animated ? animation-tick() / 1ms : 0;
+
+    // soft glow behind the content
+    Rectangle {
+        y: 0px;
+        height: parent.height * 0.7;
+        background: @radial-gradient(circle, Theme.p.primary.with-alpha(0.16) 0%, Theme.p.primary.with-alpha(0.0) 70%);
+    }
+
+    // grid overlay
+    for i in 40: Rectangle {
+        x: i * 48px;
+        width: 1px;
+        height: parent.height;
+        background: Theme.p.foreground.with-alpha(0.035);
+    }
+    for j in 24: Rectangle {
+        y: j * 48px;
+        height: 1px;
+        width: parent.width;
+        background: Theme.p.foreground.with-alpha(0.035);
+    }
+
+    // concentric arcs, centred below the bottom edge
+    for k in 4: Rectangle {
+        property <length> d: (320px + k * 260px);
+        width: d;
+        height: d;
+        x: (parent.width - d) / 2;
+        y: parent.height - d / 2;
+        border-radius: d / 2;
+        border-width: 1px;
+        border-color: Theme.p.primary.with-alpha(0.14 - k * 0.025);
+    }
+
+    // twinkling stars
+    for s in 46: Rectangle {
+        property <float> phase: s * 1.7;
+        x: Math.mod(s * 211, 997) / 997 * parent.width;
+        y: Math.mod(s * 389, 991) / 991 * parent.height * 0.85;
+        width: (s < 12 ? 3px : 2px);
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.p.foreground;
+        opacity: 0.12 + 0.55 * Math.abs(Math.sin((root.tick * 0.0009 + phase) * 1rad));
+    }
+}
+
+// ───────────────────────── Pill navigation bar ─────────────────────────
+component NavLink inherits Rectangle {
+    in property <string> text;
+    border-radius: self.height / 2;
+    background: ta.has-hover ? Theme.p.accent.with-alpha(0.25) : transparent;
+    animate background { duration: 120ms; }
+    height: 32px;
+    width: label.preferred-width + 24px;
+    label := Text {
+        text: root.text;
+        color: Theme.p.foreground;
+        font-size: 13px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { }
+}
+
+component ThemeDot inherits Rectangle {
+    in property <color> fill;
+    in property <bool> selected;
+    callback clicked();
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    background: root.fill;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.p.foreground : Theme.p.border;
+    animate border-width { duration: 120ms; }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component NavPill inherits Rectangle {
+    height: 52px;
+    border-radius: self.height / 2;
+    background: Theme.p.card.with-alpha(0.78);
+    border-width: 1px;
+    border-color: Theme.p.border;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #00000050;
+    drop-shadow-offset-y: 6px;
+
+    HorizontalLayout {
+        padding-left: 22px;
+        padding-right: 14px;
+        spacing: 6px;
+        alignment: space-between;
+
+        Text {
+            text: "ARCOD";
+            font-family: "Monument Extended";
+            font-size: 15px;
+            color: Theme.p.foreground;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: center;
+            NavLink { text: "Library"; y: (parent.height - self.height) / 2; }
+            NavLink { text: "Give Token"; y: (parent.height - self.height) / 2; }
+            NavLink { text: "Credits"; y: (parent.height - self.height) / 2; }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            for name[i] in Theme.names: ThemeDot {
+                y: (parent.height - self.height) / 2;
+                fill: Theme.palettes[i].primary;
+                selected: Theme.index == i;
+                clicked => { Theme.index = i; }
+            }
+        }
+    }
+}
+
+// ───────────────────────── Search bar ─────────────────────────
+component SearchBar inherits Rectangle {
+    height: 48px;
+    border-radius: 24px;
+    background: Theme.p.card.with-alpha(0.85);
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.p.ring : Theme.p.border;
+    animate border-color { duration: 140ms; }
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 10px;
+        Text {
+            text: "⌕";
+            color: Theme.p.muted-foreground;
+            font-size: 18px;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+            width: 20px;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                vertical-alignment: center;
+                color: Theme.p.foreground;
+                font-size: 15px;
+                single-line: true;
+                selection-background-color: Theme.p.primary.with-alpha(0.4);
+                selection-foreground-color: Theme.p.foreground;
+            }
+            Text {
+                visible: input.text == "" && !input.has-focus;
+                x: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: "Search albums, tracks, artists or paste a Qobuz / Tidal link";
+                color: Theme.p.muted-foreground;
+                font-size: 15px;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// ───────────────────────── Album card (port of ReleaseCard) ─────────────────────────
+component ActionDot inherits Rectangle {
+    in property <string> glyph;
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    background: Theme.p.background.with-alpha(0.82);
+    border-width: 1px;
+    border-color: Theme.p.border;
+    Text {
+        text: root.glyph;
+        color: Theme.p.foreground;
+        font-size: 15px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component AlbumCard inherits Rectangle {
+    in property <Album> album;
+    width: 184px;
+    height: 252px;
+    border-radius: Theme.radius;
+    background: Theme.p.card;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.p.primary.with-alpha(0.6) : Theme.p.border;
+    drop-shadow-blur: ta.has-hover ? 28px : 8px;
+    drop-shadow-color: #00000066;
+    drop-shadow-offset-y: ta.has-hover ? 10px : 3px;
+    animate border-color, drop-shadow-blur, drop-shadow-offset-y { duration: 160ms; easing: ease-out; }
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 10px;
+
+        cover := Rectangle {
+            height: 168px;
+            border-radius: 8px;
+            clip: true;
+            background: @linear-gradient(135deg, root.album.c1 0%, root.album.c2 100%);
+
+            // hover overlay with the action buttons
+            Rectangle {
+                background: #00000099;
+                opacity: ta.has-hover ? 1 : 0;
+                animate opacity { duration: 160ms; }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    padding-top: (parent.height - 34px) / 2;
+                    ActionDot { glyph: "↓"; }
+                    ActionDot { glyph: "♪"; }
+                    ActionDot { glyph: "ⓘ"; }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            padding-left: 4px;
+            padding-right: 4px;
+            Text {
+                text: root.album.title;
+                color: Theme.p.card-foreground;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.album.artist;
+                color: Theme.p.muted-foreground;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+    }
+
+    ta := TouchArea { }
+}
+
+// ───────────────────────── Main window ─────────────────────────
+export component MainWindow inherits Window {
+    title: "Arcod Desktop";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 640px;
+    min-height: 480px;
+    background: Theme.p.background;
+    animate background { duration: 250ms; }
+
+    in property <[Row]> rows;
+    in property <bool> background-animated: true;
+    out property <int> columns: Math.max(1, Math.floor((self.width - 64px) / 200px));
+    callback columns-changed(int);
+    changed columns => { root.columns-changed(self.columns); }
+
+    FuturisticBackground {
+        animated: root.background-animated;
+    }
+
+    VerticalLayout {
+        padding: 20px;
+        padding-bottom: 0px;
+        spacing: 22px;
+
+        NavPill { }
+
+        Rectangle {
+            height: 48px;
+            SearchBar {
+                width: min(720px, parent.width);
+                x: (parent.width - self.width) / 2;
+            }
+        }
+
+        Text {
+            text: "Albums";
+            color: Theme.p.foreground;
+            font-size: 20px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+
+        ListView {
+            for row in root.rows: HorizontalLayout {
+                alignment: center;
+                spacing: 16px;
+                padding-bottom: 16px;
+                for album in row.items: AlbumCard {
+                    album: album;
+                }
+            }
+        }
+    }
+}

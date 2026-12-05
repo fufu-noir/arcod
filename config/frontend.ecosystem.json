@@ -1,0 +1,18 @@
+{
+  "apps": [{
+    "name": "arcod-frontend",
+    "script": "server.js",
+    "cwd": "/opt/arcod-frontend",
+    "instances": 1,
+    "exec_mode": "fork",
+    "env": { "NODE_ENV": "production", "PORT": "3002", "HOSTNAME": "127.0.0.1" },
+    "max_memory_restart": "512M",
+    "restart_delay": 3000,
+    "max_restarts": 10,
+    "min_uptime": "10s",
+    "log_date_format": "YYYY-MM-DD HH:mm:ss",
+    "error_file": "/var/log/arcod-frontend/error.log",
+    "out_file": "/var/log/arcod-frontend/out.log",
+    "merge_logs": true
+  }]
+}

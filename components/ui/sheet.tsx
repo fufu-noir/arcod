@@ -19,7 +19,7 @@ const SheetOverlay = React.forwardRef<React.ElementRef<typeof SheetPrimitive.Ove
     ({ className, ...props }, ref) => (
         <SheetPrimitive.Overlay
             className={cn(
-                'fixed inset-0 z-50 bg-black/45 backdrop-blur-md data-[state=open]:animate-[arcodDrawerOverlayIn_300ms_cubic-bezier(0.16,1,0.3,1)] data-[state=closed]:animate-[arcodDrawerOverlayOut_240ms_cubic-bezier(0.4,0,1,1)]',
+                'fixed inset-0 z-50 bg-black/50 backdrop-blur-sm data-[state=open]:animate-[arcodDrawerOverlayIn_300ms_cubic-bezier(0.16,1,0.3,1)] data-[state=closed]:animate-[arcodDrawerOverlayOut_240ms_cubic-bezier(0.4,0,1,1)]',
                 className
             )}
             {...props}
@@ -30,7 +30,7 @@ const SheetOverlay = React.forwardRef<React.ElementRef<typeof SheetPrimitive.Ove
 SheetOverlay.displayName = SheetPrimitive.Overlay.displayName;
 
 const sheetVariants = cva(
-    'fixed z-50 gap-4 bg-background/95 p-6 backdrop-blur-xl overflow-hidden transition-[box-shadow] will-change-[transform,opacity,filter] [transform-style:preserve-3d]',
+    'fixed z-50 gap-4 bg-background p-6 overflow-hidden shadow-2xl will-change-transform',
     {
         variants: {
             side: {
@@ -52,7 +52,7 @@ const SheetContent = React.forwardRef<React.ElementRef<typeof SheetPrimitive.Con
     ({ side = 'right', className, children, ...props }, ref) => (
         <SheetPortal>
             <SheetOverlay />
-            <SheetPrimitive.Content ref={ref} className={cn(sheetVariants({ side }), className)} {...props}>
+            <SheetPrimitive.Content ref={ref} data-island-placement={side === 'left' || side === 'right' ? 'side' : side} className={cn(sheetVariants({ side }), className)} {...props}>
                 <div className="pointer-events-none absolute inset-0 z-0" style={{ background: 'radial-gradient(circle at top left, hsl(var(--primary) / 0.14), transparent 34%), linear-gradient(180deg, rgba(255,255,255,0.045), transparent 22%)' }} />
                 <SheetPrimitive.Close className='absolute right-4 top-4 z-10 rounded-full border border-white/10 bg-white/5 p-2 opacity-80 ring-offset-background transition-all hover:bg-white/10 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none'>
                     <X className='h-4 w-4' />

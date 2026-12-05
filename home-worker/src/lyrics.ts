@@ -1,8 +1,9 @@
+import { tunnelledRequestConfig, userAgent } from "./network.js";
 import axios from 'axios';
 
-const LRCLIB_BASE_URL = 'https://lrclib.net/api';
-const KPOE_APPLE_URL = 'https://lyricsplus.prjktla.workers.dev/v2/lyrics/get';
-const MXM_API_BASE = 'https://apic-desktop.musixmatch.com/ws/1.1';
+const LRCLIB_BASE_URL = process.env.LYRICS_API_1 || 'https://lrclib.net/api';
+const KPOE_APPLE_URL = process.env.LYRICS_API_2 || 'https://lyricsplus.prjktla.workers.dev/v2/lyrics/get';
+const MXM_API_BASE = process.env.LYRICS_API_3 || 'https://apic-desktop.musixmatch.com/ws/1.1';
 
 export interface LyricsResult {
     synced: string | null;
@@ -52,7 +53,7 @@ async function fetchLyricsFromLrclib(title: string, artist: string, album?: stri
         if (duration && duration > 0) params.duration = Math.round(duration);
         const response = await axios.get(`${LRCLIB_BASE_URL}/get`, {
             params, timeout: 5000,
-            headers: { 'User-Agent': 'ARCOD-Qobuz-DL/1.0' },
+            ...tunnelledRequestConfig(),
         });
         if (response.status === 200) {
             const result = extractResult(response.data);
@@ -64,7 +65,7 @@ async function fetchLyricsFromLrclib(title: string, artist: string, album?: stri
         const searchResponse = await axios.get(`${LRCLIB_BASE_URL}/search`, {
             params: { artist_name: artist.trim(), track_name: title.trim() },
             timeout: 5000,
-            headers: { 'User-Agent': 'ARCOD-Qobuz-DL/1.0' },
+            ...tunnelledRequestConfig(),
         });
         if (searchResponse.status === 200 && Array.isArray(searchResponse.data) && searchResponse.data.length > 0) {
             const best = searchResponse.data.find((r: any) => r.syncedLyrics) || searchResponse.data[0];
@@ -133,10 +134,14 @@ async function getMxmToken(): Promise<string | null> {
         const response = await axios.get(`${MXM_API_BASE}/token.get`, {
             params: { user_language: 'en', app_id: 'web-desktop-app-v1.0', t: Date.now() },
             timeout: 8000,
-            headers: { 'User-Agent': 'Mozilla/5.0' },
+            ...tunnelledRequestConfig(),
         });
         const token = response.data?.message?.body?.user_token;
-        if (token && typeof token === 'string' && token.length > 10) {
+        // Musixmatch hands unauthenticated clients an all-zero token and then answers with
+        // scrambled placeholder lyrics ("Wob gopini den") at HTTP 200 — a well-formed LRC
+        // that every downstream check accepts, so it would get embedded into the files.
+        // Treat that token as no token at all and fall through to the next provider.
+        if (token && typeof token === 'string' && token.length > 10 && !/^0+$/.test(token)) {
             mxmToken = token;
             mxmTokenExpiry = Date.now() + 8 * 60 * 1000;
             return token;
@@ -160,7 +165,7 @@ async function fetchLyricsFromMusixmatch(title: string, artist: string, album?: 
 
         const response = await axios.get(`${MXM_API_BASE}/macro.subtitles.get`, {
             params, timeout: 10000,
-            headers: { 'User-Agent': 'Mozilla/5.0', authority: 'apic-desktop.musixmatch.com', cookie: 'x-mxm-token-guid=' },
+            ...tunnelledRequestConfig({ authority: 'apic-desktop.musixmatch.com', cookie: 'x-mxm-token-guid=' }),
         });
 
         const macroCalls = response.data?.message?.body?.macro_calls;

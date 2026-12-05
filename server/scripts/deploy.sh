@@ -28,7 +28,7 @@ rsync -avz --delete \
     --exclude 'data/' \
     --exclude 'scripts/' \
     --exclude 'src/' \
-    dist/ \
+    dist \
     package.json \
     package-lock.json \
     ecosystem.config.json \

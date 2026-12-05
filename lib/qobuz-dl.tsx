@@ -1,11 +1,27 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import { LucideIcon } from 'lucide-react';
+import { getFreshAuthToken } from './auth-token';
 
 export type APIOptionProps = Partial<
     AxiosRequestConfig & {
         country: string;
     }
 >;
+
+export async function getCatalogRequestHeaders(country?: string, forceRefresh = false): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {};
+    if (country) headers['Token-Country'] = country;
+
+    try {
+        const token = await getFreshAuthToken(forceRefresh);
+        if (token) headers.Authorization = token;
+    } catch (error) {
+        if (forceRefresh) throw error;
+        // Anonymous users are still tracked by IP on the backend.
+    }
+
+    return headers;
+}
 
 export type QobuzGenre = {
     path: number[];
@@ -264,13 +280,26 @@ export function parseArtistData(artistData: QobuzArtistResults) {
 
 export async function getFullAlbumInfo(
     fetchedAlbumData: FetchedQobuzAlbum | null,
-    setFetchedAlbumData: React.Dispatch<React.SetStateAction<FetchedQobuzAlbum | null>>,
+    setFetchedAlbumData: React.Dispatch<React.SetStateAction<FetchedQobuzAlbum | null>> | undefined,
     result: QobuzAlbum,
-    country?: string
+    country?: string,
+    signal?: AbortSignal
 ) {
     if (fetchedAlbumData && (fetchedAlbumData as FetchedQobuzAlbum).id === (result as QobuzAlbum).id) return fetchedAlbumData;
-    setFetchedAlbumData(null);
-    const albumDataResponse = await axios.get('/api/get-album', { params: { album_id: (result as QobuzAlbum).id, title: result.title, artist: result.artist?.name }, headers: { 'Token-Country': country } });
-    setFetchedAlbumData(albumDataResponse.data.data);
+    setFetchedAlbumData?.(null);
+    const source = (result as any)._source === 'tidal' ? 'tidal' : 'qobuz';
+    const requestAlbum = async (forceRefresh = false) => axios.get('/api/get-album', {
+        params: { album_id: (result as QobuzAlbum).id, title: result.title, artist: result.artist?.name, source },
+        headers: await getCatalogRequestHeaders(country, forceRefresh),
+        signal
+    });
+    let albumDataResponse;
+    try {
+        albumDataResponse = await requestAlbum();
+    } catch (error) {
+        if (!axios.isAxiosError(error) || error.response?.status !== 401) throw error;
+        albumDataResponse = await requestAlbum(true);
+    }
+    setFetchedAlbumData?.(albumDataResponse.data.data);
     return albumDataResponse.data.data;
 }

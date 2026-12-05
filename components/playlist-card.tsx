@@ -74,7 +74,6 @@ const PlaylistCard = ({
         }
         for (const album of albumsMap.values()) {
             await createUnifiedDownloadJob(album, setStatusBar, ffmpegState, settings, toast as any, mode, null, undefined, country);
-            await new Promise((r) => setTimeout(r, 100));
         }
         toast({ title: `Added '${playlist.name}'`, description: `${albumsMap.size} album ZIP(s) queued` });
         setIsDownloading(false);
@@ -89,7 +88,6 @@ const PlaylistCard = ({
                 await createUnifiedDownloadJob(
                     track, setStatusBar, ffmpegState, settings, toast as any, mode, null, undefined, country
                 );
-                await new Promise((resolve) => setTimeout(resolve, 100));
             }
         }
         toast({ title: `Added '${playlist.name}'`, description: 'All playlist tracks added to queue' });
@@ -248,10 +246,12 @@ const PlaylistCard = ({
                                 animate={{ y: 0 }}
                                 exit={{ y: '100%' }}
                                 transition={{ type: 'spring', damping: 30, stiffness: 350, mass: 0.8 }}
-                                className='fixed inset-0 z-[201] flex items-end md:items-center justify-center p-0 md:p-4 pointer-events-none'
+                                className='island-popup-stage fixed inset-0 z-[201] flex items-end md:items-center justify-center p-0 md:p-4 pointer-events-none'
                             >
                                 <div
                                     className='relative w-full max-w-[850px] h-[92vh] md:h-auto md:max-h-[85vh] bg-background/60 backdrop-blur-3xl md:rounded-[2.5rem] rounded-t-[2.5rem] shadow-[0_32px_128px_-16px_rgba(0,0,0,0.5)] border border-white/10 overflow-hidden pointer-events-auto flex flex-col'
+                                    data-island-overlay
+                                    data-island-placement='box'
                                     onClick={(e) => e.stopPropagation()}
                                 >
                                     <motion.button

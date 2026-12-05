@@ -18,7 +18,6 @@ this is the full stack: Next.js frontend, Fastify backend, SQLite database, Clou
 - a Qobuz account (to get API credentials)
 - a Cloudflare account with R2 enabled (for temporary file hosting)
 - a Supabase project (for user auth)
-- an AWS account (for the Lambda proxy — used to avoid IP bans from Qobuz)
 
 optional:
 - a second machine at home as a "worker" to handle downloads instead of your VPS (saves bandwidth)
@@ -66,6 +65,29 @@ cd ..
 
 you need the internal app_id and secret that Qobuz uses. there are tools out there to extract them from the Qobuz web player (look for "qobuz app id secret" on github). you also need at least one auth token — log into play.qobuz.com, open devtools, and grab the token from localStorage or network requests.
 
+**Tidal credentials (optional — enables Tidal search + download)**
+
+ARCOD now supports Tidal as an alternative source. on the homepage, users can toggle between Qobuz and Tidal.
+
+to enable Tidal:
+1. you need a Tidal HiFi/HiFi Plus account
+2. get a `client_id` and `client_secret` — these can be extracted from the Tidal desktop app or from community tools (look for "tidal client id secret" on github)
+3. complete a device authorization flow to get a `refresh_token`. you can use the [Tidal-DL](https://github.com/AndresDevvv/Tidal-DL) project's auth flow, or write a simple script using the Tidal OAuth2 device code endpoint
+4. put the credentials in `server/.env`:
+   ```env
+   TIDAL_CLIENT_ID=your_client_id
+   TIDAL_CLIENT_SECRET=your_client_secret
+   TIDAL_REFRESH_TOKEN=your_refresh_token
+   TIDAL_USER_ID=your_user_id
+   TIDAL_COUNTRY_CODE=US
+   ```
+5. for multiple accounts (token rotation), use a JSON array:
+   ```env
+   TIDAL_TOKENS=[{"refreshToken":"token1","userId":"123","countryCode":"US"},{"refreshToken":"token2","userId":"456","countryCode":"US"}]
+   ```
+
+if no Tidal credentials are configured, the Tidal toggle will still appear on the frontend but requests will fail gracefully — Qobuz remains the default.
+
 **Cloudflare R2**
 
 go to the Cloudflare dashboard, enable R2, create a bucket (e.g. `arcod-downloads`), and generate an API token with read/write access. you'll need:
@@ -82,16 +104,9 @@ create a project on supabase.com. you need:
 
 this handles user signup/login. if you want to run without auth, you'll need to modify the code.
 
-**AWS Lambda proxy**
+**egress relay (optional)**
 
-the backend routes all Qobuz API requests through an AWS Lambda function. this is because Qobuz blocks datacenter IPs aggressively (akamai). the Lambda acts as a transparent proxy using residential-looking AWS IPs.
-
-to set this up:
-1. create a simple Lambda function that forwards HTTP requests (GET with query params) to `https://www.qobuz.com/api.json/0.2`
-2. put it behind an API Gateway (HTTP API, not REST)
-3. note the invoke URL — that's your `LAMBDA_PROXY_URL`
-
-**important:** AWS Lambda has a default concurrency limit of 10 per region. if multiple users download at the same time, you'll hit throttling. go to Service Quotas > Lambda > Concurrent executions and request an increase (1000 is a good target for us-east-1).
+by default the backend talks to Qobuz directly from the server. each token in the admin panel can instead be sent through an egress relay, if you run one: set `LAMBDA_PROXY_URL` to the relay endpoint and `PROXY_SECRET` to a 64-char hex key shared with the relay (credentials travel AES-GCM encrypted in `X-Encrypted-Auth`). leave both empty and only the direct route is offered.
 
 ### 3. configure environment
 
@@ -116,11 +131,19 @@ QOBUZ_APP_ID=your_app_id
 QOBUZ_SECRET=your_secret
 QOBUZ_AUTH_TOKENS=["token1","token2"]
 
-# lambda proxy
-LAMBDA_PROXY_URL=https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com
+# egress relay (optional, leave empty to reach Qobuz directly)
+LAMBDA_PROXY_URL=
+PROXY_SECRET=
 
 # worker (generate a random 64-char hex string)
 WORKER_API_KEY=your_random_api_key
+
+# tidal (optional)
+TIDAL_CLIENT_ID=your_tidal_client_id
+TIDAL_CLIENT_SECRET=your_tidal_client_secret
+TIDAL_REFRESH_TOKEN=your_tidal_refresh_token
+TIDAL_USER_ID=your_tidal_user_id
+TIDAL_COUNTRY_CODE=US
 
 # database
 DB_PATH=./data/arcod.db
@@ -129,7 +152,8 @@ DB_PATH=./data/arcod.db
 **frontend .env.local**
 
 ```env
-NEXT_PUBLIC_AWS_API_URL=https://api.yourdomain.com
+# ARCOD backend, reached server-side by the Next API routes
+INTERNAL_API_URL=http://127.0.0.1:3000
 NEXT_PUBLIC_SUPABASE_URL=https://yourproject.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key
 ```
@@ -145,7 +169,9 @@ QOBUZ_APP_ID=your_app_id
 QOBUZ_SECRET=your_secret
 QOBUZ_AUTH_TOKENS=["token1","token2"]
 
-LAMBDA_PROXY_URL=https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com
+# optional egress relay, same values as the server
+LAMBDA_PROXY_URL=
+PROXY_SECRET=
 
 R2_ACCOUNT_ID=your_account_id
 R2_ACCESS_KEY_ID=your_access_key
@@ -234,9 +260,9 @@ server {
 ## how it works
 
 1. user searches for music or pastes a Qobuz/playlist URL
-2. frontend calls the backend, which queries Qobuz through the Lambda proxy
+2. frontend calls the backend, which queries Qobuz directly (or through the optional egress relay)
 3. a download job is created in the SQLite database
-4. either the VPS processor or the home worker picks up the job
+4. a worker (`home-worker/`, on the server or on another machine) picks up the job through the worker API
 5. tracks are downloaded, tagged with metadata + lyrics + cover art
 6. the result is uploaded to R2 as a temporary file (auto-deleted after 30 min for guests, 24h for authenticated users)
 7. user gets a download link

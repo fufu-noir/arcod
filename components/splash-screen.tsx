@@ -22,6 +22,7 @@ const SplashScreen = () => {
                 <>
                     <motion.div
                         key="curtain-container"
+                        data-splash
                         className="fixed inset-0 z-[10] pointer-events-none"
                         exit={{ opacity: 0, transition: { delay: 1.5, duration: 0.1 } }}
                     >
@@ -50,6 +51,7 @@ const SplashScreen = () => {
                     </motion.div>
                     <motion.div
                         key="logo"
+                        data-splash
                         initial={{ opacity: 0, scale: 0.95 }}
                         animate={{ opacity: 1, scale: 1 }}
                         exit={{

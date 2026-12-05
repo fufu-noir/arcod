@@ -8,6 +8,7 @@ import type { Metadata } from 'next';
 import { SettingsProvider } from '@/lib/settings-provider';
 import { StatusBarProvider } from '@/lib/status-bar/context';
 import { ThemeProvider } from '@/components/theme-provider';
+import DynamicFavicon from '@/components/dynamic-favicon';
 import { Toaster } from '@/components/ui/toaster';
 import { CountryProvider } from '@/lib/country-provider';
 import { AuthProvider } from '@/components/auth-provider';
@@ -16,9 +17,12 @@ import { HistoryPanelProvider } from '@/lib/history-panel-context';
 import { HistoryPanelWrapper } from '@/components/history-panel-wrapper';
 import { DownloadModeProvider } from '@/lib/download-mode-provider';
 import { LibraryProvider } from '@/lib/library-provider';
+import { SourceProvider } from '@/lib/source-provider';
 
 import MaintenanceBanner from '@/components/maintenance-banner';
+import RateLimitBanner from '@/components/rate-limit-banner';
 import SplashScreen from '@/components/splash-screen';
+import StagingTracker from '@/components/staging-tracker';
 import localFont from 'next/font/local';
 import Link from 'next/link';
 import './globals.css';
@@ -28,6 +32,14 @@ const inter = Inter({
     display: 'swap',
     variable: '--font-inter'
 });
+
+/**
+ * The splash screen is server-rendered, so React can't know it's disabled until the settings
+ * provider hydrates — by which point the animation has already been on screen. This runs
+ * before the first paint instead and marks the document, letting CSS hide the splash with no
+ * flash and no hydration mismatch (the rendered markup stays identical either way).
+ */
+const SPLASH_GATE_SCRIPT = `(function(){try{var s=localStorage.getItem('arcod-settings');if(s&&JSON.parse(s).splashScreen===false){document.documentElement.classList.add('no-splash')}}catch(e){}})()`;
 
 const meub = localFont({
     src: '../public/logo/MEUB.otf',
@@ -39,16 +51,14 @@ const APP_NAME = 'arcod';
 const APP_DESCRIPTION = 'Music Downloader';
 
 export const metadata: Metadata = {
-    metadataBase: new URL('https://arcod.app'), // Updated Site URL
+    metadataBase: new URL('https://arcod.xyz'),
     title: {
         default: 'arcod - Music Downloader',
         template: `%s | ${APP_NAME}`
     },
     description: APP_DESCRIPTION,
     icons: {
-        icon: '/logo/arcod_logo.svg',
-        shortcut: '/logo/arcod_logo.svg',
-        apple: '/logo/arcod_logo.svg',
+        icon: '/favicon.svg',
     },
     openGraph: {
         title: APP_NAME,
@@ -62,22 +72,48 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     return (
         <html lang='en' suppressHydrationWarning className={`${inter.variable} ${meub.variable}`}>
             <body className={`${inter.className} antialiased`} suppressHydrationWarning>
+                {/* Must stay the first node in body: it runs before the splash below is painted. */}
+                <script dangerouslySetInnerHTML={{ __html: SPLASH_GATE_SCRIPT }} />
                 <MaintenanceBanner />
                 <SplashScreen />
                 <FFmpegProvider>
                     <CountryProvider>
                         <StatusBarProvider>
                             <SettingsProvider>
-                                <DownloadModeProvider>
-                                    <AuthProvider>
+                                <SourceProvider>
+                                <AuthProvider>
+                                    <DownloadModeProvider>
+                                        <RateLimitBanner />
                                         <LibraryProvider>
                                             <HistoryPanelProvider>
                                                 <ThemeProvider attribute='class' defaultTheme='dark' enableSystem>
+                                                    <DynamicFavicon />
                                                     <ParticlesComponent className='z-[-1] h-full w-full fixed' />
-                                                    <div className='fixed top-0 left-0 right-0 flex justify-center md:justify-end items-center p-4 md:p-6 z-[20]'>
-                                                        <div className='flex gap-1.5 items-center bg-card/40 px-2 md:px-3 py-1.5 border border-border/40 shadow-xl rounded-[25px] overflow-hidden'>
+                                                    <div data-app-navbar style={{ top: 'var(--arcod-cloud-notice-offset, 0px)' }} className='fixed left-0 right-0 flex justify-center md:justify-end items-center p-4 md:p-6 z-[20]'>
+                                                        <div className='flex gap-1.5 items-center bg-card/80 backdrop-blur-sm px-2 md:px-3 py-1.5 border border-border/40 shadow-xl rounded-[25px] overflow-hidden'>
                                                             <NavUser />
                                                             <div className='flex gap-1 items-center border-l border-border/50 ml-1 pl-1'>
+                                                                {/* Player - the one destination in a row of utility links, so it carries the
+                                                                    icon on desktop too and sits on a faint neutral chip. Contrast alone does
+                                                                    the work: an accent colour here reads as a third-party badge. */}
+                                                                <a href='https://player.arcod.xyz' target='_blank' rel='noopener noreferrer'>
+                                                                    <Button variant='ghost' size='sm' className='h-8 w-8 sm:w-auto p-0 sm:px-3 text-foreground bg-foreground/[0.07] hover:bg-foreground/[0.13] hover:text-foreground transition-colors rounded-full'>
+                                                                        <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' className='w-4 h-4'>
+                                                                            <path d='M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3' />
+                                                                        </svg>
+                                                                        <span className='hidden sm:inline text-[11px] font-semibold'>Player</span>
+                                                                    </Button>
+                                                                </a>
+                                                                {/* Give token - open to every signed-in member */}
+                                                                <Link href='/give-token'>
+                                                                    <Button variant='ghost' size='sm' className='h-8 w-8 sm:w-auto p-0 sm:px-3 text-muted-foreground hover:text-foreground transition-colors rounded-full' aria-label='Give a token'>
+                                                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 sm:hidden" aria-hidden="true">
+                                                                            <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+                                                                            <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+                                                                        </svg>
+                                                                        <span className='hidden sm:inline text-[11px] font-semibold'>Give token</span>
+                                                                    </Button>
+                                                                </Link>
                                                                 {/* Credits - Icon on mobile, text on desktop */}
                                                                 <Link href='/credits'>
                                                                     <Button variant='ghost' size='sm' className='h-8 w-8 sm:w-auto p-0 sm:px-3 text-muted-foreground hover:text-foreground transition-colors rounded-full'>
@@ -142,17 +178,17 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
                                                         <StatusBarContainer />
                                                     </div>
                                                     <HistoryPanelWrapper />
+                                    <StagingTracker />
                                                 </ThemeProvider>
                                             </HistoryPanelProvider>
                                         </LibraryProvider>
-                                    </AuthProvider>
-                                </DownloadModeProvider>
+                                    </DownloadModeProvider>
+                                </AuthProvider>
+                                </SourceProvider>
                             </SettingsProvider>
                         </StatusBarProvider>
                         <script
-                            src='https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.9.7/dist/ffmpeg.min.js'
-                            integrity='sha384-bdmAnKBxl3jTHFCHqLeSGf/WIkci2t/k5nPesPX9yp5Rhhp6mijLe29qW5E3sTqE'
-                            crossOrigin='anonymous'
+                            src='/ffmpeg/0.12.15/ffmpeg.js'
                         ></script>
                         <script
                             src='https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js'

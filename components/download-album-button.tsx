@@ -10,6 +10,7 @@ import { useDownloadMode } from '@/lib/download-mode-provider';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { useCountry } from '@/lib/country-provider';
 import { useLibrary } from '@/lib/library-provider';
+import { errorCode } from '@/lib/error-codes';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/components/auth-provider';
 
@@ -72,8 +73,8 @@ const DownloadButton = React.forwardRef<HTMLButtonElement, DownloadAlbumButtonPr
             return (
                 <Button
                     className={cn(
-                        className,
-                        'bg-green-500/30 hover:bg-green-500/50 border-green-400/40'
+                        'bg-green-500/30 hover:bg-green-500/50 border-green-400/40',
+                        className
                     )}
                     ref={ref}
                     variant={variant}
@@ -119,7 +120,7 @@ const DownloadButton = React.forwardRef<HTMLButtonElement, DownloadAlbumButtonPr
                             onClick={async () => {
                                 const albumData = await getFullAlbumInfo(fetchedAlbumData, setFetchedAlbumData, result, country);
                                 if (!albumData?.tracks?.items) {
-                                    toast({ title: 'Error', description: 'Could not load album tracks. Please try again.', variant: 'destructive' });
+                                    toast({ title: 'Error', description: errorCode('Could not load album tracks. Please try again.'), variant: 'destructive' });
                                     return;
                                 }
                                 for (const track of (albumData?.tracks?.items || [])) {
@@ -135,7 +136,6 @@ const DownloadButton = React.forwardRef<HTMLButtonElement, DownloadAlbumButtonPr
                                             setFetchedAlbumData,
                                             country
                                         );
-                                        await new Promise((resolve) => setTimeout(resolve, 100));
                                     }
                                 }
                                 toast({

@@ -1,11 +1,17 @@
 'use client';
+import { createJob, downloadJobKey, downloadQueueDetails } from './status-bar/jobs';
+import { DiscAlbumIcon } from 'lucide-react';
+import { prepareDiscography } from './discography-queue';
+import { DiscographyContentFilter } from './discography-filter';
 /**
  * Cloud download job handler (V2 API)
  */
-import axios from 'axios';
-import { supabase } from '@/lib/supabase-config';
+import { getFreshAuthToken } from './auth-token';
+import { errorCode } from './error-codes';
 import {
     createDownloadV2,
+    cancelDownloadV2,
+    abortableDelay,
     getDownloadUrlV2,
     waitForDownloadV2,
     downloadFile,
@@ -16,54 +22,22 @@ import {
 } from './download-service-v2';
 import { StatusBarProps } from '@/components/status-bar/status-bar';
 import { SettingsProps } from './settings-provider';
-import type { QobuzAlbum, QobuzArtistResults } from './qobuz-dl';
+import { type QobuzArtistResults } from './qobuz-dl';
 
 type ArtistReleaseType = 'album' | 'epSingle' | 'live' | 'compilation';
 
 async function getAuthToken(): Promise<string | undefined> {
     try {
-        const { data } = await supabase.auth.getSession();
-        return data.session?.access_token || undefined;
+        return await getFreshAuthToken();
     } catch {
         return undefined;
     }
 }
 
-async function loadArtistResultsState(
-    setArtistResults: React.Dispatch<React.SetStateAction<QobuzArtistResults | null>>
-): Promise<QobuzArtistResults | null> {
-    return new Promise((resolve) => {
-        setArtistResults((prev) => {
-            resolve(prev);
-            return prev;
-        });
-    });
-}
-
-function getArtistDisplayName(artistResults: QobuzArtistResults): string {
-    const rawName = artistResults.artist?.name;
-    if (typeof rawName === 'string') return rawName;
-    return rawName?.display || 'Unknown Artist';
-}
-
-function dedupeAlbums(albums: QobuzAlbum[]): QobuzAlbum[] {
-    const seen = new Set<string>();
-    const unique: QobuzAlbum[] = [];
-
-    for (const album of albums) {
-        const id = String(album.id || album.qobuz_id || album.upc || `${album.artist?.name}-${album.title}`);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        unique.push(album);
-    }
-
-    return unique;
-}
-
 /**
  * Start a cloud download using the V2 API
  */
-export async function createCloudDownloadJobV2(
+async function runCloudDownloadJob(
     item: any,
     setStatusBar: React.Dispatch<React.SetStateAction<StatusBarProps>>,
     settings: SettingsProps,
@@ -72,6 +46,29 @@ export async function createCloudDownloadJobV2(
     _setFetchedAlbumData?: any,
     country?: string
 ): Promise<void> {
+    const operationId = Symbol('cloud-download');
+    const publishStatus = setStatusBar;
+    setStatusBar = update => publishStatus(prev => prev.operationId === operationId
+        ? (typeof update === 'function' ? update(prev) : update) : prev);
+    const controller = new AbortController();
+    const signal = controller.signal;
+    let creation: Promise<{ id: string; accessToken?: string }> | undefined;
+    let token: string | undefined;
+    let cancelRequest: Promise<void> | undefined;
+    let confirmCancel!: () => void;
+    const cancelConfirmed = new Promise<void>(resolve => { confirmCancel = resolve; });
+    const cancel = () => {
+        controller.abort(new DOMException('Download cancelled', 'AbortError'));
+        cancelRequest = (async () => {
+            if (creation) {
+                const job = await creation;
+                await cancelDownloadV2(job.id, { authToken: token, accessToken: job.accessToken });
+            }
+            setStatusBar(prev => ({ ...prev, outcome: 'cancelled', onCancel: undefined, description: 'Cancelled' }));
+            confirmCancel();
+        })();
+        return cancelRequest;
+    };
     const isTrack = !!item.duration && !item.tracks_count;
 
     const quality = parseInt(settings.outputQuality || '27', 10);
@@ -84,6 +81,9 @@ export async function createCloudDownloadJobV2(
 
     try {
         let request: DownloadRequestV2;
+
+        // Detect source from the result metadata (Tidal items carry _source: 'tidal')
+        const itemSource: 'qobuz' | 'tidal' = (item as any)._source === 'tidal' || (item as any).album?._source === 'tidal' ? 'tidal' : 'qobuz';
 
         if (isTrack) {
             const trackInfo = extractTrackInfoForV2(item, item.album);
@@ -105,7 +105,8 @@ export async function createCloudDownloadJobV2(
                 attachCover,
                 zipName: settings.zipName,
                 trackName: settings.trackName,
-                country
+                country,
+                source: itemSource,
             };
         } else {
             const albumInfo = extractAlbumInfoForV2(item);
@@ -126,21 +127,29 @@ export async function createCloudDownloadJobV2(
                 attachCover,
                 zipName: settings.zipName,
                 trackName: settings.trackName,
-                country
+                country,
+                source: itemSource,
             };
         }
 
-        setStatusBar(prev => ({
+        publishStatus(prev => ({
             ...prev,
+            operationId,
             open: true,
             processing: true,
             title: `${request.artistName} - ${request.albumTitle}`,
             description: 'Creating job...',
-            progress: 0
+            outcome: undefined,
+            onCancel: cancel,
+            progress: 0,
+            server: undefined
         }));
 
-        const token = await getAuthToken();
-        const { id: jobId, accessToken } = await createDownloadV2(request, token);
+        token = await getAuthToken();
+        signal.throwIfAborted();
+        creation = createDownloadV2(request, token);
+        const { id: jobId, accessToken } = await creation;
+        signal.throwIfAborted();
 
         toast({
             title: 'Download started',
@@ -150,13 +159,21 @@ export async function createCloudDownloadJobV2(
         const finalStatus = await waitForDownloadV2(
             jobId,
             (status: DownloadStatusV2) => {
+                const serverLabel = status.claimedBy?.startsWith('vps')
+                    ? 'S1'
+                    : status.claimedBy?.startsWith('ec2')
+                        ? 'S2'
+                        : status.claimedBy?.startsWith('home')
+                            ? 'S3'
+                            : undefined;
                 setStatusBar(prev => ({
                     ...prev,
                     description: status.description,
-                    progress: status.progress
+                    progress: status.progress,
+                    server: serverLabel || prev.server
                 }));
             },
-            undefined,
+            signal,
             {
                 authToken: token,
                 accessToken
@@ -165,22 +182,29 @@ export async function createCloudDownloadJobV2(
 
         let resolvedDownloadUrl = finalStatus.downloadUrl;
 
-        // Always fetch a fresh presigned URL from the server
+        // Fetch a fresh presigned URL with retry
         if (finalStatus.fileName) {
-            try {
-                const freshUrl = await getDownloadUrlV2(jobId, {
-                    authToken: token,
-                    accessToken
-                });
-                resolvedDownloadUrl = freshUrl.downloadUrl;
-            } catch (err: any) {
-                if (err?.response?.status === 410) {
-                    throw new Error('File expired on storage. Please start the download again.');
+            for (let i = 0; i < 3; i++) {
+                try {
+                    const freshUrl = await getDownloadUrlV2(jobId, {
+                        signal,
+                        authToken: token,
+                        accessToken
+                    });
+                    resolvedDownloadUrl = freshUrl.downloadUrl;
+                    break;
+                } catch (err: any) {
+                    signal.throwIfAborted();
+                    if (err?.response?.status === 410) {
+                        throw new Error('File expired on storage. Please start the download again.');
+                    }
+                    if (i < 2) await abortableDelay(2000, signal);
+                    else console.warn('[Download] Failed to get presigned URL after retries, using raw URL:', err);
                 }
-                console.warn('[Download] Failed to get presigned URL, using raw URL:', err);
             }
         }
 
+        signal.throwIfAborted();
         if (resolvedDownloadUrl && finalStatus.fileName) {
             downloadFile(resolvedDownloadUrl, finalStatus.fileName);
         }
@@ -188,6 +212,7 @@ export async function createCloudDownloadJobV2(
         setStatusBar(prev => ({
             ...prev,
             description: 'Done!',
+            onCancel: undefined,
             progress: 100,
             processing: false
         }));
@@ -198,34 +223,55 @@ export async function createCloudDownloadJobV2(
         });
 
         setTimeout(() => {
-            setStatusBar(prev => ({ ...prev, open: false }));
+            setStatusBar(prev => prev.processing ? prev : ({ ...prev, open: false }));
         }, 3000);
 
     } catch (error: any) {
-        const errorMessage = error.response?.data?.error || error.response?.data?.message || error.message || 'Unknown error';
+        if (signal.aborted) {
+            await cancelConfirmed;
+            throw signal.reason;
+        }
+        const errorLabel = errorCode(error);
 
         setStatusBar(prev => ({
             ...prev,
-            description: `Error: ${errorMessage}`,
+            description: errorLabel,
+            outcome: 'failed',
+            onCancel: undefined,
             progress: 0,
             processing: false
         }));
 
         toast({
             title: 'Download error',
-            description: errorMessage,
+            description: errorLabel,
             variant: 'destructive'
         });
 
         setTimeout(() => {
-            setStatusBar(prev => ({ ...prev, open: false }));
+            setStatusBar(prev => prev.processing ? prev : ({ ...prev, open: false }));
         }, 5000);
+        throw error;
     }
 }
 
-/**
- * Download an entire artist discography
- */
+/** Queue cloud and local jobs through the same scheduler and visible list. */
+export async function createCloudDownloadJobV2(
+    item: any,
+    setStatusBar: React.Dispatch<React.SetStateAction<StatusBarProps>>,
+    settings: SettingsProps,
+    toast: (toast: any) => void,
+    fetchedAlbumData?: any,
+    setFetchedAlbumData?: any,
+    country?: string
+): Promise<boolean> {
+    const snapshot = { ...settings };
+    const info = item.album ? extractTrackInfoForV2(item, item.album) : extractAlbumInfoForV2(item);
+    return createJob(setStatusBar, typeof item.title === 'string' ? item.title : info.albumTitle || 'Download', DiscAlbumIcon,
+        () => runCloudDownloadJob(item, setStatusBar, snapshot, toast, fetchedAlbumData, setFetchedAlbumData, country),
+        downloadJobKey('cloud', item, snapshot, country), downloadQueueDetails(item));
+}
+
 export async function downloadArtistDiscographyV2(
     artistId: string,
     artistName: string,
@@ -233,213 +279,30 @@ export async function downloadArtistDiscographyV2(
     settings: SettingsProps,
     toast: (toast: any) => void,
     country?: string,
-    authToken?: string
+    _authToken?: string
 ): Promise<void> {
-    setStatusBar(prev => ({
-        ...prev,
-        open: true,
-        processing: true,
-        title: `${artistName} discography`,
-        description: 'Fetching albums...',
-        progress: 0
-    }));
-
-    try {
-        const response = await axios.get(`/api/get-artist`, {
-            params: { artist_id: artistId },
-            headers: country ? { 'Token-Country': country } : {}
-        });
-
-        const artistData = response.data?.data;
-        const releases = artistData?.artist?.releases;
-
-        const allAlbums: any[] = [];
-
-        if (releases && typeof releases === 'object') {
-            for (const category of ['album', 'epSingle', 'live', 'compilation']) {
-                const categoryData = releases[category];
-                if (categoryData && Array.isArray(categoryData.items)) {
-                    allAlbums.push(...categoryData.items);
-                }
-            }
-        } else if (Array.isArray(releases)) {
-            for (const release of releases) {
-                if (release && Array.isArray(release.items)) {
-                    allAlbums.push(...release.items);
-                }
-            }
-        }
-
-        if (allAlbums.length === 0) {
-            toast({
-                title: 'No albums found',
-                description: `No albums available for ${artistName}`,
-                variant: 'destructive'
-            });
-            setStatusBar(prev => ({ ...prev, open: false, processing: false }));
-            return;
-        }
-
-        toast({
-            title: 'Downloading discography',
-            description: `${allAlbums.length} albums found for ${artistName}`
-        });
-
-        for (let i = 0; i < allAlbums.length; i++) {
-            const album = allAlbums[i];
-
-            setStatusBar(prev => ({
-                ...prev,
-                title: `${artistName} discography`,
-                description: `Album ${i + 1}/${allAlbums.length}: ${album.title || 'Unknown'}`,
-                progress: Math.round((i / allAlbums.length) * 100)
-            }));
-
-            try {
-                await createCloudDownloadJobV2(album, setStatusBar, settings, () => { }, undefined, undefined, country);
-                await new Promise(resolve => setTimeout(resolve, 500));
-            } catch (err) {
-                console.error(`Failed to download album ${album.id}:`, err);
-            }
-        }
-
-        setStatusBar(prev => ({
-            ...prev,
-            description: 'Full discography downloaded!',
-            progress: 100,
-            processing: false
-        }));
-
-        toast({
-            title: 'Discography complete!',
-            description: `${allAlbums.length} albums by ${artistName} downloaded`
-        });
-
-        setTimeout(() => {
-            setStatusBar(prev => ({ ...prev, open: false }));
-        }, 5000);
-
-    } catch (error: any) {
-        console.error('Discography download error:', error);
-
-        toast({
-            title: 'Error',
-            description: error.message || 'Error downloading discography',
-            variant: 'destructive'
-        });
-
-        setStatusBar(prev => ({ ...prev, open: false, processing: false }));
-    }
+    const artist = { artist: { id: artistId, name: { display: artistName } } } as QobuzArtistResults;
+    const added = await prepareDiscography(artist, 'all', country, 'all',
+        album => createCloudDownloadJobV2(album, setStatusBar, settings, toast, undefined, undefined, country));
+    toast({ title: 'Discography queue', description: `${added} releases added to the queue` });
 }
 
 export async function downloadArtistDiscographyCloud(
     artistResults: QobuzArtistResults,
-    setArtistResults: React.Dispatch<React.SetStateAction<QobuzArtistResults | null>>,
-    fetchMore: (searchField: ArtistReleaseType, artistResults: QobuzArtistResults) => Promise<void>,
+    _setArtistResults: React.Dispatch<React.SetStateAction<QobuzArtistResults | null>>,
+    _fetchMore: (searchField: ArtistReleaseType, artistResults: QobuzArtistResults) => Promise<void>,
     type: ArtistReleaseType | 'all',
     setStatusBar: React.Dispatch<React.SetStateAction<StatusBarProps>>,
     settings: SettingsProps,
     toast: (toast: any) => void,
-    country?: string
+    country?: string,
+    contentFilter: DiscographyContentFilter = 'all',
+    signal?: AbortSignal
 ): Promise<void> {
-    const artistName = getArtistDisplayName(artistResults);
-    const categories: ArtistReleaseType[] = type === 'all'
-        ? ['album', 'epSingle', 'live', 'compilation']
-        : [type];
-
-    setStatusBar(prev => ({
-        ...prev,
-        open: true,
-        processing: true,
-        title: `${artistName} discography`,
-        description: 'Fetching releases...',
-        progress: 0
-    }));
-
-    try {
-        let latestResults = artistResults;
-        const releases: QobuzAlbum[] = [];
-
-        for (const category of categories) {
-            while (latestResults.artist?.releases?.[category]?.has_more) {
-                await fetchMore(category, latestResults);
-                latestResults = (await loadArtistResultsState(setArtistResults)) || latestResults;
-            }
-
-            releases.push(...(latestResults.artist?.releases?.[category]?.items || []));
-        }
-
-        const albums = dedupeAlbums(releases);
-
-        if (albums.length === 0) {
-            toast({
-                title: 'No releases found',
-                description: `No downloadable releases found for ${artistName}`,
-                variant: 'destructive'
-            });
-            setStatusBar(prev => ({ ...prev, open: false, processing: false }));
-            return;
-        }
-
-        toast({
-            title: 'Downloading discography',
-            description: `${albums.length} releases found for ${artistName}`
-        });
-
-        for (let i = 0; i < albums.length; i++) {
-            const album = albums[i];
-            const albumTitle = typeof album.title === 'object' ? JSON.stringify(album.title) : album.title;
-
-            setStatusBar(prev => ({
-                ...prev,
-                open: true,
-                processing: true,
-                title: `${artistName} discography`,
-                description: `Release ${i + 1}/${albums.length}: ${albumTitle || 'Unknown'}`,
-                progress: Math.round((i / albums.length) * 100)
-            }));
-
-            await createCloudDownloadJobV2(
-                album,
-                setStatusBar,
-                settings,
-                () => { },
-                undefined,
-                undefined,
-                country
-            );
-
-            await new Promise(resolve => setTimeout(resolve, 500));
-        }
-
-        setStatusBar(prev => ({
-            ...prev,
-            description: 'Discography complete!',
-            progress: 100,
-            processing: false
-        }));
-
-        toast({
-            title: 'Discography complete!',
-            description: `${albums.length} releases by ${artistName} downloaded`
-        });
-
-        setTimeout(() => {
-            setStatusBar(prev => ({ ...prev, open: false }));
-        }, 5000);
-
-    } catch (error: any) {
-        console.error('Discography download error:', error);
-
-        toast({
-            title: 'Error',
-            description: error.message || 'Error downloading discography',
-            variant: 'destructive'
-        });
-
-        setStatusBar(prev => ({ ...prev, open: false, processing: false }));
-    }
+    const snapshot = { ...settings };
+    const added = await prepareDiscography(artistResults, type, country, contentFilter,
+        album => createCloudDownloadJobV2(album, setStatusBar, snapshot, toast, undefined, undefined, country), signal);
+    toast({ title: 'Discography queue', description: added ? `${added} releases added to the queue` : 'No new matching releases to add' });
 }
 
-// Compat aliases
 export const createCloudDownloadJob = createCloudDownloadJobV2;

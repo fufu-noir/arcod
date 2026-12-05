@@ -18,11 +18,13 @@ echo "╚═══════════════════════�
 # 1. Build locally
 echo "[1/5] Building Next.js (standalone)..."
 cd "$SCRIPT_DIR"
-npm run build
+NEXT_PUBLIC_CLOUD_DOWNLOADS_DISABLED="${NEXT_PUBLIC_CLOUD_DOWNLOADS_DISABLED:-false}" npm run build
+node scripts/check-browser-secrets.mjs
 
 # 2. Prepare standalone bundle (includes all deps)
 echo "[2/5] Syncing standalone bundle to server..."
-rsync -avz --delete \
+rsync -avz --delete --exclude=".env*" --exclude="env.txt" --exclude="*.pem" --exclude="*.key" \
+    --exclude="*.db*" --exclude="*.sqlite*" --exclude="*.log" --exclude="ecosystem.config.*" \
     .next/standalone/ \
     ${SERVER_USER}@${SERVER_IP}:${REMOTE_DIR}/
 
@@ -40,7 +42,7 @@ rsync -avz --delete \
 echo "[4/5] Restarting PM2..."
 ssh ${SERVER_USER}@${SERVER_IP} "mkdir -p /var/log/arcod-frontend"
 rsync -avz \
-    ecosystem.config.json \
+    config/frontend.ecosystem.json \
     ${SERVER_USER}@${SERVER_IP}:${REMOTE_DIR}/ecosystem.config.json
 ssh ${SERVER_USER}@${SERVER_IP} \
     "cd ${REMOTE_DIR} && pm2 restart ecosystem.config.json --update-env || pm2 start ecosystem.config.json"
@@ -51,5 +53,5 @@ sleep 3
 ssh ${SERVER_USER}@${SERVER_IP} "curl -sf http://localhost:3002/ -o /dev/null && echo 'OK' || echo 'WARN: frontend not responding yet'"
 
 echo ""
-echo "✅ Frontend deployment complete!"
+echo "   Frontend deployment complete!"
 echo "   http://arcod.xyz should be live after nginx is configured."

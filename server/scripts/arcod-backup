@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#
+# Daily SQLite backup for ARCOD, kept small and non-disruptive.
+#
+# Two things this gets right that the previous version did not:
+#
+#   VACUUM INTO instead of .backup — SQLite's backup API restarts from the beginning
+#   whenever the source database is written to. On a live server that is writing constantly,
+#   and with the copy throttled so it doesn't starve the disk, it simply never converges:
+#   observed running 40 minutes without finishing. VACUUM INTO is a single pass, and it
+#   compacts as it goes, dropping free pages (1.7GB of the 4.2GB file after a purge).
+#
+#   Rotation — the old script kept everything for 7 days at four backups a day, which had
+#   grown to 120 files and 19GB. Now only the newest $KEEP archives survive.
+#
+# The systemd unit caps this process's disk bandwidth (see the drop-in on
+# arcod-backup.service). Without that cap the copy saturates the filesystem journal and
+# arcod-server parks in uninterruptible disk wait, stops answering /health, and the site 502s.
+
+set -euo pipefail
+umask 077
+
+readonly BUCKET="s3://arcod-backups-930611866284-eu-west-3"
+readonly BACKUP_ROOT="/var/backups/arcod"
+readonly TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+
+# How many archives to keep on the VPS. This machine only needs enough to recover from a
+# bad day; the long history lives on the workstation that pulls these.
+readonly KEEP=3
+
+mkdir -p "$BACKUP_ROOT"
+
+backup_database() {
+    local name="$1"
+    local source="$2"
+
+    if [[ ! -f "$source" ]]; then
+        return 0
+    fi
+
+    local database="$BACKUP_ROOT/${name}-${TIMESTAMP}.db"
+    local archive="${database}.gz"
+
+    sqlite3 "$source" "VACUUM INTO '${database}'"
+
+    # -6, not -9: on a multi-GB file -9 costs minutes of CPU for a few percent of size.
+    gzip -6 "$database"
+    # Record the checksum against the bare filename, not the absolute path: the workstation
+    # that pulls these verifies them in its own directory.
+    (cd "$BACKUP_ROOT" && sha256sum "$(basename "$archive")" > "$(basename "${archive}.sha256")")
+
+    if command -v aws >/dev/null 2>&1; then
+        aws s3 cp "$archive" "$BUCKET/vps/${name}/$(basename "$archive")" --only-show-errors --sse AES256 || true
+        aws s3 cp "${archive}.sha256" "$BUCKET/vps/${name}/$(basename "${archive}.sha256")" --only-show-errors --sse AES256 || true
+    fi
+
+    # Keep the newest KEEP archives for this database, delete the rest with their checksums.
+    # Listing by name would break the day the timestamp format changes; -t sorts by mtime.
+    ls -1t "$BACKUP_ROOT/${name}-"*.db.gz 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r stale; do
+        rm -f "$stale" "${stale}.sha256"
+    done
+}
+
+backup_database "arcod" "/opt/arcod-server/data/arcod.db"
+backup_database "sync" "/opt/arcod-sync/data/sync.db"

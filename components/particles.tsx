@@ -13,14 +13,20 @@ const ParticlesComponent = ({ className }: { className: string }) => {
     const { resolvedTheme } = useTheme();
     const [, setInit] = useState(false);
     const { settings } = useSettings();
+    const [isMobile, setIsMobile] = useState(false);
 
     useEffect(() => {
+        setIsMobile(window.innerWidth < 768);
+    }, []);
+
+    useEffect(() => {
+        if (settings.background !== 'particles') return;
         initParticlesEngine(async (engine) => {
             await loadSlim(engine);
         }).then(() => {
             setInit(true);
         });
-    }, []);
+    }, [settings.background]);
 
     const baseColor = resolvedTheme !== 'light' ? '' : '#f8fafc';
     const foregroundColor = resolvedTheme !== 'light' ? getHex(String(resolvedTheme), resolvedTheme) : '#1e3a8a';
@@ -32,15 +38,15 @@ const ParticlesComponent = ({ className }: { className: string }) => {
                     value: baseColor
                 }
             },
-            fpsLimit: typeof window !== 'undefined' && window.innerWidth < 768 ? 120 : 0, // 0 = unlimited on PC, 120 on mobile
+            fpsLimit: isMobile ? 30 : 60,
             interactivity: {
                 events: {
                     onClick: {
-                        enable: typeof window !== 'undefined' && window.innerWidth >= 768, // Disable on mobile
+                        enable: !isMobile,
                         mode: 'repulse'
                     },
                     onHover: {
-                        enable: typeof window !== 'undefined' && window.innerWidth >= 768, // Disable on mobile
+                        enable: !isMobile,
                         mode: 'grab'
                     }
                 },
@@ -79,7 +85,7 @@ const ParticlesComponent = ({ className }: { className: string }) => {
                     density: {
                         enable: true
                     },
-                    value: typeof window !== 'undefined' && window.innerWidth < 768 ? 25 : 50 // Significantly reduced from 40/80
+                    value: isMobile ? 15 : 40
                 },
                 opacity: {
                     value: 0.9
@@ -91,9 +97,9 @@ const ParticlesComponent = ({ className }: { className: string }) => {
                     value: { min: 1, max: 2.5 } // Slightly smaller particles
                 }
             },
-            detectRetina: false // Disable retina detection for performance
+            detectRetina: false
         }),
-        [resolvedTheme]
+        [resolvedTheme, isMobile]
     );
 
     const [isSuccess, setIsSuccess] = useState(false);

@@ -4,13 +4,21 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { authenticateRequest } from '../auth/supabase.js';
 import { getPollResults, getUserVote, castVote } from '../db/client.js';
+import { isUserBlocked } from '../db/client.js';
+import { checkGenericRouteRateLimit, getClientIP } from '../services/antibot.js';
+
+const POLL_VALUE_PATTERN = /^[A-Za-z0-9._-]{1,80}$/;
 
 export async function pollRoutes(fastify: FastifyInstance) {
 
     // GET /v2/poll/results
     fastify.get('/v2/poll/results', async (req: FastifyRequest, reply: FastifyReply) => {
         const pollId = (req.query as any).pollId;
-        if (!pollId) return reply.code(400).send({ error: 'pollId query parameter is required.' });
+        if (typeof pollId !== 'string' || !POLL_VALUE_PATTERN.test(pollId)) {
+            return reply.code(400).send({ error: 'A valid pollId is required.' });
+        }
+        const limit = checkGenericRouteRateLimit({ bucket: 'poll-results', ip: getClientIP(req), ipPerMinute: 60, ipPerHour: 1000 });
+        if (!limit.allowed) return reply.code(429).send({ error: 'Too many poll requests' });
 
         const results = getPollResults(pollId);
         const votes: Record<string, number> = {};
@@ -48,13 +56,26 @@ export async function pollRoutes(fastify: FastifyInstance) {
         if (!user) {
             return reply.code(401).send({ error: 'Authentication required. Please log in to vote.' });
         }
+        if (!user.emailVerified) return reply.code(403).send({ error: 'Email verification required' });
+        if (isUserBlocked(user.uid, user.email).blocked) return reply.code(403).send({ error: 'Access denied' });
 
         const body = req.body as any;
         const { pollId, optionId } = body;
 
-        if (!pollId || !optionId) {
-            return reply.code(400).send({ error: 'pollId and optionId are required.' });
+        if (typeof pollId !== 'string' || typeof optionId !== 'string'
+            || !POLL_VALUE_PATTERN.test(pollId) || !POLL_VALUE_PATTERN.test(optionId)) {
+            return reply.code(400).send({ error: 'Valid pollId and optionId values are required.' });
         }
+
+        const limit = checkGenericRouteRateLimit({
+            bucket: 'poll-vote',
+            userId: user.uid,
+            userEmail: user.email,
+            ip: getClientIP(req),
+            userPerMinute: 10,
+            userPerHour: 30,
+        });
+        if (!limit.allowed) return reply.code(429).send({ error: 'Too many vote requests' });
 
         const success = castVote(pollId, user.uid, user.email, optionId);
 

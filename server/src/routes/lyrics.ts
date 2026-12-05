@@ -4,6 +4,9 @@
  */
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import axios from 'axios';
+import { checkGenericRouteRateLimit, getClientIP } from '../services/antibot.js';
+import { authenticateRequest } from '../auth/supabase.js';
+import { isUserBlocked } from '../db/client.js';
 
 const LRCLIB_BASE_URL = 'https://lrclib.net/api';
 const KPOE_APPLE_URL = 'https://lyricsplus.prjktla.workers.dev/v2/lyrics/get';
@@ -11,6 +14,23 @@ const MXM_API_BASE = 'https://apic-desktop.musixmatch.com/ws/1.1';
 
 // In-memory cache (persistent across requests)
 const lyricsCache = new Map<string, any>();
+const MAX_LYRICS_CACHE_ENTRIES = 5000;
+
+export function clearLyricsCache(): number {
+    const entries = lyricsCache.size;
+    lyricsCache.clear();
+    return entries;
+}
+
+function cacheLyrics(key: string, value: any): void {
+    if (lyricsCache.has(key)) lyricsCache.delete(key);
+    lyricsCache.set(key, value);
+    while (lyricsCache.size > MAX_LYRICS_CACHE_ENTRIES) {
+        const oldest = lyricsCache.keys().next().value;
+        if (typeof oldest !== 'string') break;
+        lyricsCache.delete(oldest);
+    }
+}
 
 function getCacheKey(title: string, artist: string, album?: string): string {
     return `${artist.toLowerCase().trim()}:${title.toLowerCase().trim()}:${(album || '').toLowerCase().trim()}`;
@@ -151,7 +171,11 @@ async function getMxmToken(): Promise<string | null> {
             headers: { 'User-Agent': 'Mozilla/5.0' },
         });
         const token = response.data?.message?.body?.user_token;
-        if (token && typeof token === 'string' && token.length > 10) {
+        // Musixmatch hands unauthenticated clients an all-zero token and then answers with
+        // scrambled placeholder lyrics ("Wob gopini den") at HTTP 200 — a well-formed LRC
+        // that every downstream check accepts, so the real sources are never reached.
+        // Treat that token as no token at all and fall through to the next provider.
+        if (token && typeof token === 'string' && token.length > 10 && !/^0+$/.test(token)) {
             mxmToken = token;
             mxmTokenExpiry = Date.now() + 8 * 60 * 1000;
             return token;
@@ -238,7 +262,7 @@ async function fetchFromLrclib(title: string, artist: string, album?: string, du
 
         const response = await axios.get(`${LRCLIB_BASE_URL}/get`, {
             params, timeout: 8000,
-            headers: { 'User-Agent': 'ARCOD-Qobuz-DL/1.0 (https://arcod.app)' },
+            headers: { 'User-Agent': 'ARCOD-Qobuz-DL/1.0 (https://arcod.xyz)' },
         });
 
         if (response.status === 200 && response.data) {
@@ -258,7 +282,7 @@ async function fetchFromLrclib(title: string, artist: string, album?: string, du
         const searchResponse = await axios.get(`${LRCLIB_BASE_URL}/search`, {
             params: { artist_name: artist.trim(), track_name: title.trim() },
             timeout: 8000,
-            headers: { 'User-Agent': 'ARCOD-Qobuz-DL/1.0 (https://arcod.app)' },
+            headers: { 'User-Agent': 'ARCOD-Qobuz-DL/1.0 (https://arcod.xyz)' },
         });
         if (searchResponse.status === 200 && Array.isArray(searchResponse.data) && searchResponse.data.length > 0) {
             const best = searchResponse.data.find((r: any) => r.syncedLyrics) || searchResponse.data[0];
@@ -297,11 +321,31 @@ async function fetchLyricsWithFallback(title: string, artist: string, album?: st
 
 export async function lyricsRoutes(fastify: FastifyInstance) {
 
-    // GET & POST /v2/lyrics
-    fastify.route({
+    // GET & POST /v2/lyrics (+ the /v2/desktop/lyrics alias used by Arcod Desktop)
+    for (const lyricsUrl of ['/v2/lyrics', '/v2/desktop/lyrics']) fastify.route({
         method: ['GET', 'POST'],
-        url: '/v2/lyrics',
+        url: lyricsUrl,
         handler: async (req: FastifyRequest, reply: FastifyReply) => {
+            const user = await authenticateRequest(req.headers.authorization || '');
+            if (!user && !(req as any).trustedProxy) return reply.code(401).send({ error: 'Authentication required' });
+            if (user && !user.emailVerified) return reply.code(401).send({ error: 'Authentication required' });
+            if (user && isUserBlocked(user.uid, user.email).blocked) return reply.code(403).send({ error: 'Access denied' });
+
+            const limit = checkGenericRouteRateLimit({
+                bucket: 'lyrics',
+                userId: user?.uid || `anon-${getClientIP(req)}`,
+                userEmail: user?.email || '',
+                ip: getClientIP(req),
+                userPerMinute: 30,
+                userPerHour: 500,
+                ipPerMinute: 100,
+                ipPerHour: 2000,
+            });
+            if (!limit.allowed) {
+                if (limit.retryAfterSeconds) reply.header('Retry-After', String(limit.retryAfterSeconds));
+                return reply.code(limit.statusCode).send({ error: limit.error || 'Too many lyrics requests' });
+            }
+
             let request: any;
             if (req.method === 'POST') {
                 request = req.body;
@@ -310,8 +354,16 @@ export async function lyricsRoutes(fastify: FastifyInstance) {
                 request = { title: params.title, artist: params.artist, album: params.album, duration: params.duration ? parseFloat(params.duration) : undefined };
             }
 
-            if (!request?.title || !request?.artist) {
+            if (typeof request?.title !== 'string' || typeof request?.artist !== 'string'
+                || request.title.length < 1 || request.title.length > 300
+                || request.artist.length < 1 || request.artist.length > 300
+                || (request.album != null && (typeof request.album !== 'string' || request.album.length > 300))) {
                 return reply.code(400).send({ error: 'Title and artist are required' });
+            }
+
+            const duration = Number(request.duration);
+            if (request.duration != null && (!Number.isFinite(duration) || duration < 0 || duration > 24 * 60 * 60)) {
+                return reply.code(400).send({ error: 'Invalid duration' });
             }
 
             const cleanTitle = cleanForSearch(request.title);
@@ -320,11 +372,14 @@ export async function lyricsRoutes(fastify: FastifyInstance) {
 
             const cacheKey = getCacheKey(cleanTitle, cleanArtist, cleanAlbum);
             if (lyricsCache.has(cacheKey)) {
-                return reply.send(lyricsCache.get(cacheKey));
+                const cached = lyricsCache.get(cacheKey);
+                lyricsCache.delete(cacheKey);
+                lyricsCache.set(cacheKey, cached);
+                return reply.send(cached);
             }
 
-            const result = await fetchLyricsWithFallback(cleanTitle, cleanArtist, cleanAlbum, request.duration);
-            lyricsCache.set(cacheKey, result);
+            const result = await fetchLyricsWithFallback(cleanTitle, cleanArtist, cleanAlbum, duration || undefined);
+            cacheLyrics(cacheKey, result);
             return reply.send(result);
         },
     });

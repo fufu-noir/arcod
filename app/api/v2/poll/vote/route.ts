@@ -1,10 +1,12 @@
 /**
  * API Route: Poll Vote
- * Proxies to AWS Lambda poll vote endpoint with authentication
+ * Proxies to the ARCOD backend poll vote endpoint with authentication
  */
 import { NextRequest, NextResponse } from 'next/server';
+import { getTrustedClientIp } from '@/lib/server/client-ip';
+import { signBackendRequest } from '@/lib/server/api-proxy-signature';
 
-const AWS_API_URL = process.env.NEXT_PUBLIC_AWS_API_URL || process.env.AWS_API_URL || '';
+const BACKEND_URL = process.env.INTERNAL_API_URL || '';
 
 export async function POST(request: NextRequest) {
     try {
@@ -18,12 +20,25 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        const response = await fetch(`${AWS_API_URL}/v2/poll/vote`, {
+        const url = new URL(`${BACKEND_URL}/v2/poll/vote`);
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const clientIp = getTrustedClientIp(request);
+        const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'Authorization': authHeader,
+            'X-Arcod-Proxy': 'web',
+            'X-Arcod-Proxy-Timestamp': timestamp,
+            'X-Arcod-Proxy-Signature': signBackendRequest('POST', `${url.pathname}${url.search}`, timestamp),
+        };
+
+        if (clientIp) {
+            headers['X-Forwarded-For'] = clientIp;
+            headers['X-Real-IP'] = clientIp;
+        }
+
+        const response = await fetch(url.toString(), {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': authHeader,
-            },
+            headers,
             body: JSON.stringify(body),
         });
 

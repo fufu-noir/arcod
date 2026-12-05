@@ -889,24 +889,20 @@ body {
 @keyframes arcodDrawerOverlayIn {
     from {
         opacity: 0;
-        backdrop-filter: blur(0px);
     }
 
     to {
         opacity: 1;
-        backdrop-filter: blur(12px);
     }
 }
 
 @keyframes arcodDrawerOverlayOut {
     from {
         opacity: 1;
-        backdrop-filter: blur(12px);
     }
 
     to {
         opacity: 0;
-        backdrop-filter: blur(0px);
     }
 }
 
@@ -949,4 +945,83 @@ body {
 .scrollbar-hide::-webkit-scrollbar {
     display: none;
     /* Chrome, Safari and Opera */
+}
+
+/* Set by the inline gate script in app/layout.tsx before first paint when the user turned
+   the opening animation off, so the splash never becomes visible at all. */
+.no-splash [data-splash] {
+    display: none !important;
+}
+
+/* Radix keeps the sheet mounted until its closing animation finishes. */
+.release-details-sheet {
+    transition: height 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    max-height: calc(100dvh - var(--download-island-clearance, 10dvh));
+}
+
+/* Settings keep their full height; downloads continue without a visible island.
+   The mounted panel also covers nested dialogs and the closing animation. */
+body:has([data-settings-panel]),
+body:has([data-island-hide]) {
+    --download-island-clearance: 0px;
+}
+
+/* Reserve space above menus for the unchanged download island. */
+[data-island-placement='center'] {
+    top: calc(50% + var(--download-island-clearance, 0px) / 2);
+    max-height: calc(100dvh - var(--download-island-clearance, 0px) - 32px);
+    overflow-y: auto;
+}
+
+[data-island-placement='side'] {
+    top: var(--download-island-clearance, 0px);
+    height: calc(100dvh - var(--download-island-clearance, 0px));
+}
+
+[data-island-placement='top'] {
+    top: var(--download-island-clearance, 0px);
+}
+
+[data-island-placement='bottom'],
+[data-island-placement='top'],
+[data-island-placement='box'] {
+    max-height: calc(100dvh - var(--download-island-clearance, 0px) - 16px);
+}
+
+.island-popup-stage {
+    padding-top: var(--download-island-clearance, 0px);
+}
+
+.release-details-sheet[data-state='open'] {
+    animation: release-sheet-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.release-details-sheet[data-state='closed'] {
+    animation: release-sheet-out 280ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.release-details-backdrop[data-state='open'] {
+    animation: arcodDrawerOverlayIn 360ms ease-out both;
+}
+
+.release-details-backdrop[data-state='closed'] {
+    animation: arcodDrawerOverlayOut 280ms ease-in both;
+}
+
+@keyframes release-sheet-in {
+    from { transform: translate(-50%, 100%); }
+    to { transform: translate(-50%, 0); }
+}
+
+@keyframes release-sheet-out {
+    from { transform: translate(-50%, 0); }
+    to { transform: translate(-50%, 100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .release-details-sheet[data-state],
+    .release-details-backdrop[data-state] {
+        animation: none;
+        transition: none;
+    }
 }

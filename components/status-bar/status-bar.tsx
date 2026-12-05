@@ -1,21 +1,21 @@
 'use client';
+import QueuePanel from './queue-panel';
 import React, { useState, useRef, useEffect } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { Button } from '../ui/button';
-import { ChevronDown, ChevronUp, List as QueueIcon, LucideIcon, X, Loader2, Trash2, ActivityIcon, DotIcon } from 'lucide-react';
-import { motion, useSpring, useMotionTemplate, useMotionValue, animate } from 'framer-motion';
+import { ChevronDown, ChevronUp, List as QueueIcon, LucideIcon, X, Loader2 } from 'lucide-react';
+import { motion, useSpring, useMotionTemplate, useMotionValue, useReducedMotion, animate } from 'framer-motion';
 import { useStatusBar } from '@/lib/status-bar/context';
 import { cn } from '@/lib/utils';
-import { ScrollArea } from '../ui/scroll-area';
-import { Input } from '../ui/input';
 import { clearQueue } from '@/lib/status-bar/jobs';
-import { Progress } from '../ui/progress';
 
 export type QueueProps = {
     title: string;
     icon?: LucideIcon | null;
     UUID: string;
     remove?: () => void;
+    coverUrl?: string;
+    subtitle?: string;
 };
 
 export type StatusBarProps = {
@@ -25,8 +25,13 @@ export type StatusBarProps = {
     description: string;
     progress: number;
     processing: boolean;
+    server?: string;
     queue?: QueueProps[];
-    onCancel?: () => void;
+    onCancel?: () => void | Promise<void>;
+    outcome?: 'cancelled' | 'failed';
+    operationId?: symbol;
+    coverUrl?: string;
+    subtitle?: string;
 };
 
 const smoothSpring = {
@@ -60,14 +65,25 @@ const BORDER_WIDTH = 3; // px - Increased for better visibility
 
 const StatusBar = () => {
     const { statusBar, setStatusBar } = useStatusBar();
+    const reducedMotion = useReducedMotion();
     const [queueOpen, setQueueOpen] = useState<boolean>(false);
     const [search, setSearch] = useState<string>('');
     const [viewportWidth, setViewportWidth] = useState<number>(() => typeof window !== 'undefined' ? window.innerWidth : 1440);
-    const scrollAreaRef = useRef<HTMLDivElement>(null);
 
     const hasQueue = (statusBar.queue?.length ?? 0) > 0;
     const queueCount = statusBar.queue?.length ?? 0;
     const isProcessing = statusBar.processing;
+    const cancelling = useRef(false);
+    const cancelJob = async () => {
+        const action = statusBar.onCancel;
+        if (!action || cancelling.current) return;
+        cancelling.current = true;
+        setStatusBar(prev => ({ ...prev, onCancel: undefined, outcome: 'cancelled', description: 'Cancelling…' }));
+        try { await action(); }
+        catch {
+            setStatusBar(prev => prev.operationId === statusBar.operationId && !prev.onCancel ? ({ ...prev, onCancel: action, description: 'Cancellation not confirmed — retry' }) : prev);
+        } finally { cancelling.current = false; }
+    };
     const isOpen = statusBar.open;
     const hasActiveTask = isProcessing || statusBar.progress > 0;
     const isIdleExpanded = isOpen && !queueOpen && !hasActiveTask;
@@ -96,15 +112,11 @@ const StatusBar = () => {
     // Monitor progress for success animation
     // Track previous state to detect completion
     const prevProcessing = useRef(isProcessing);
-    const prevProgress = useRef(statusBar.progress);
-
     // Monitor progress for success animation
     useEffect(() => {
-        // Trigger Success on hitting 100% OR finishing with high progress
-        const completedNormally = isProcessing && statusBar.progress >= 100;
-        const finishedIdeally = !isProcessing && prevProcessing.current && prevProgress.current > 85;
+        const finished = !isProcessing && prevProcessing.current;
 
-        if ((completedNormally || finishedIdeally) && !success) {
+        if (finished && !success && !statusBar.outcome) {
             setSuccess(true);
             progressSpring.set(100);
             borderOpacity.set(1);
@@ -138,12 +150,13 @@ const StatusBar = () => {
                 scaleAnim.set(1);
 
                 // Clear the status bar display so "Finished" doesn't linger
-                setStatusBar(prev => ({
+                setStatusBar(prev => prev.processing ? prev : ({
                     ...prev,
                     title: '',
                     description: '',
                     progress: 0,
-                    processing: false
+                    processing: false,
+                    server: undefined
                 }));
             }, 2500);
         } else if (isProcessing) {
@@ -159,19 +172,17 @@ const StatusBar = () => {
 
         // Update refs
         prevProcessing.current = isProcessing;
-        prevProgress.current = statusBar.progress;
     }, [isProcessing, statusBar.progress, success, progressSpring, borderColor, glowIntensity, scaleAnim, borderOpacity]);
 
     useEffect(() => {
-        if (!isActive) return;
-        // Subtle breathing/shimmer of the start angle (±15deg)
+        if (!isActive || !isOpen) return;
         const controls = animate(rotation, [-90, -75, -105, -90], {
             duration: 8,
             ease: "easeInOut",
             repeat: Infinity,
         });
         return () => controls.stop();
-    }, [isActive, rotation]);
+    }, [isActive, isOpen, rotation]);
 
     useEffect(() => {
         const updateViewportWidth = () => setViewportWidth(window.innerWidth);
@@ -193,7 +204,7 @@ const StatusBar = () => {
     }, [queueOpen]);
 
     useEffect(() => {
-        if (isOpen) return;
+        if (statusBar.open) return;
 
         // Let the island collapse first, then reset the queue panel state.
         const timeout = window.setTimeout(() => {
@@ -201,7 +212,7 @@ const StatusBar = () => {
         }, 180);
 
         return () => window.clearTimeout(timeout);
-    }, [isOpen]);
+    }, [statusBar.open]);
 
     const filteredItems = statusBar.queue?.filter((item) =>
         item.title.toLowerCase().includes(search.toLowerCase())
@@ -213,19 +224,19 @@ const StatusBar = () => {
         : queueOpen
             ? Math.min(520, viewportWidth * 0.95)
             : Math.min(468, viewportWidth * 0.9);
-    const queueItemsHeight = Math.min(filteredItems.length, 4) * 52;
+    const queueItemsHeight = Math.min(filteredItems.length, 4) * 60;
     const queueEmptyHeight = filteredItems.length === 0 && !isProcessing ? 84 : 0;
-    const queueProcessingHeight = isProcessing ? 78 : 0;
+    const queueProcessingHeight = isProcessing ? 100 : 0;
     const queueShellHeight = Math.min(
-        430,
-        Math.max(252, 148 + queueProcessingHeight + Math.max(queueItemsHeight, queueEmptyHeight))
+        480,
+        Math.max(300, 180 + queueProcessingHeight + Math.max(queueItemsHeight, queueEmptyHeight))
     );
     const shellHeight = !isOpen ? 52 : queueOpen ? queueShellHeight : hasActiveTask ? 138 : 104;
     const shellRadius = !isOpen ? 26 : queueOpen ? 30 : 38;
     const innerRadius = Math.max(shellRadius - (isActive ? BORDER_WIDTH : 1), 24);
     const panelRadius = Math.max(innerRadius - 4, 22);
     const queuePanelClipCollapsed = `inset(10% 0% 10% 0% round ${panelRadius}px)`;
-    const queuePanelClipExpanded = `inset(0% 0% 0% 0% round ${panelRadius}px)`;
+    const queuePanelClipExpanded = 'inset(0% 0% 0% 0% round 0px)';
     const baseShadow = !isOpen
         ? '0 14px 34px -18px rgba(0, 0, 0, 0.68)'
         : queueOpen
@@ -241,9 +252,11 @@ const StatusBar = () => {
                 height: shellHeight,
                 borderRadius: shellRadius,
             }}
-            transition={smoothSpring}
+            transition={reducedMotion ? { duration: 0 } : smoothSpring}
+            data-island-shell
+            aria-live="off"
             onClick={() => !isOpen && setStatusBar({ ...statusBar, open: true })}
-            className='relative shrink-0 cursor-pointer pointer-events-auto overflow-visible'
+            className={cn('relative shrink-0 overflow-visible', 'cursor-pointer pointer-events-auto')}
             style={{
                 maxWidth: '95vw',
                 boxSizing: 'border-box',
@@ -251,7 +264,7 @@ const StatusBar = () => {
                 willChange: 'transform, width, height, border-radius',
                 padding: isActive ? BORDER_WIDTH : 0,
                 boxShadow: containerShadow,
-                scale: scaleAnim
+                scale: reducedMotion ? 1 : scaleAnim
             }}
         >
             {/* Animated progress border overlay */}
@@ -302,7 +315,7 @@ const StatusBar = () => {
                 animate={{
                     borderRadius: innerRadius
                 }}
-                transition={smoothSpring}
+                transition={reducedMotion ? { duration: 0 } : smoothSpring}
                 className='relative h-full w-full overflow-hidden'
                 style={{
                     borderRadius: innerRadius,
@@ -408,7 +421,7 @@ const StatusBar = () => {
                                             initial={{ scale: 1.16 }}
                                             animate={{ scale: 1 }}
                                             transition={bouncySpring}
-                                            className='bg-primary/20 text-primary font-mono text-[10px] px-2 py-0.5 rounded-md font-bold tabular-nums'
+                                            className='shrink-0 bg-primary/20 text-primary font-mono text-[10px] px-2 py-0.5 rounded-md font-bold tabular-nums'
                                         >
                                             {Math.round(statusBar.progress)}%
                                         </motion.span>
@@ -449,6 +462,7 @@ const StatusBar = () => {
                                                 e.stopPropagation();
                                                 setQueueOpen(!queueOpen);
                                             }}
+                                            aria-label={queueOpen ? 'Hide download queue' : 'Show download queue'}
                                             className={cn(
                                                 'size-10 rounded-xl relative shrink-0 transition-all duration-200',
                                                 queueOpen
@@ -495,9 +509,16 @@ const StatusBar = () => {
                                                     transition={softEase}
                                                     className='flex flex-col items-center'
                                                 >
-                                                    <p className='text-sm font-bold tracking-tight truncate text-foreground'>
-                                                        {hasActiveTask ? (statusBar.title || 'Current task') : 'Queue'}
-                                                    </p>
+                                                    <div className='flex items-center gap-2'>
+                                                        <p className='text-sm font-bold tracking-tight truncate text-foreground'>
+                                                            {hasActiveTask ? (statusBar.title || 'Current task') : 'Queue'}
+                                                        </p>
+                                                        {hasActiveTask && statusBar.server && (
+                                                            <span className='text-[9px] font-mono font-medium text-muted-foreground/60 bg-muted/30 px-1.5 py-0.5 rounded-md shrink-0'>
+                                                                {statusBar.server}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                     {!isIdleExpanded && (hasActiveTask ? statusBar.description : (hasQueue ? `${queueCount} waiting in queue` : 'Nothing running right now')) && (
                                                         <p className='text-xs text-muted-foreground truncate'>
                                                             {hasActiveTask ? statusBar.description : (hasQueue ? `${queueCount} waiting in queue` : 'Nothing running right now')}
@@ -521,6 +542,7 @@ const StatusBar = () => {
                                                 e.stopPropagation();
                                                 setStatusBar({ ...statusBar, open: false });
                                             }}
+                                            aria-label='Collapse download island'
                                             className='size-10 rounded-xl hover:bg-white/10 text-muted-foreground shrink-0'
                                         >
                                             <motion.div
@@ -568,10 +590,11 @@ const StatusBar = () => {
                                                         variant='ghost'
                                                         size='icon'
                                                         className='size-7 rounded-lg shrink-0 hover:bg-destructive/20 hover:text-destructive text-muted-foreground'
-                                                        disabled={!isProcessing}
+                                                        aria-label="Cancel download"
+                                                        disabled={!isProcessing || !statusBar.onCancel}
                                                         onClick={(e) => {
                                                             e.stopPropagation();
-                                                            statusBar.onCancel?.();
+                                                            void cancelJob();
                                                         }}
                                                     >
                                                         <X className='w-3 h-3' />
@@ -618,133 +641,8 @@ const StatusBar = () => {
                                                 transition={queuePanelTransition}
                                                 className='flex h-full min-h-0 flex-col gap-3 overflow-hidden'
                                             >
-                                                {/* Search + Clear */}
-                                                <div className='flex gap-2'>
-                                                    <Input
-                                                        placeholder='Search queue...'
-                                                        value={search}
-                                                        onChange={(event) => setSearch(event.target.value)}
-                                                        onClick={(e) => e.stopPropagation()}
-                                                        className='flex-1 h-9 text-sm rounded-xl border-primary/10 bg-primary/5 focus-visible:ring-primary/20 transition-all'
-                                                    />
-                                                    {hasQueue && (
-                                                        <Button
-                                                            variant='ghost'
-                                                            size='sm'
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                clearQueue(setStatusBar);
-                                                            }}
-                                                            className='shrink-0 h-9 text-destructive hover:bg-destructive/10 hover:text-destructive rounded-xl'
-                                                        >
-                                                            <Trash2 className='size-3.5 mr-1' />
-                                                            Clear
-                                                        </Button>
-                                                    )}
-                                                </div>
-
-                                                {/* Queue Items */}
-                                                <ScrollArea className='flex-1 min-h-0 -mx-1 px-1' ref={scrollAreaRef}>
-                                                    <div className='flex flex-col gap-2'>
-                                                        {/* Currently Processing */}
-                                                        {isProcessing && (
-                                                            <motion.div
-                                                                layout
-                                                                initial={{ opacity: 0, scale: 0.97 }}
-                                                                animate={{ opacity: 1, scale: 1 }}
-                                                                transition={smoothSpring}
-                                                                className='p-3 rounded-xl bg-primary/10 border border-primary/20 shadow-sm'
-                                                            >
-                                                                <div className='flex items-center justify-between gap-2 mb-2'>
-                                                                    <div className='flex items-center gap-2 min-w-0'>
-                                                                        <div className='size-8 rounded-lg bg-primary/20 flex items-center justify-center shrink-0'>
-                                                                            <ActivityIcon className='size-4 text-primary animate-pulse' />
-                                                                        </div>
-                                                                        <div className='min-w-0'>
-                                                                            <p className='text-xs font-semibold truncate text-foreground'>
-                                                                                {statusBar.title}
-                                                                            </p>
-                                                                            <p className='text-[10px] text-muted-foreground truncate'>
-                                                                                {statusBar.description || 'Processing...'}
-                                                                            </p>
-                                                                        </div>
-                                                                    </div>
-                                                                    <Button
-                                                                        size='icon'
-                                                                        variant='ghost'
-                                                                        className='size-7 rounded-lg hover:bg-destructive/10 hover:text-destructive shrink-0'
-                                                                        onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            statusBar.onCancel?.();
-                                                                        }}
-                                                                    >
-                                                                        <X className='size-3' />
-                                                                    </Button>
-                                                                </div>
-                                                                <Progress value={statusBar.progress} className='h-1' />
-                                                            </motion.div>
-                                                        )}
-
-                                                        {/* Queue Items */}
-                                                        {filteredItems.map((item, index) => (
-                                                            <motion.div
-                                                                layout
-                                                                key={`${item.UUID}-${index}`}
-                                                                initial={{ opacity: 0, x: -8 }}
-                                                                animate={{ opacity: 1, x: 0 }}
-                                                                exit={{ opacity: 0, x: 8 }}
-                                                                transition={{ ...bouncySpring, delay: index * 0.015 }}
-                                                                className='flex items-center justify-between p-2.5 rounded-xl bg-card/40 border border-border/40 hover:border-primary/20 transition-all group'
-                                                            >
-                                                                <div className='flex items-center gap-2.5 min-w-0'>
-                                                                    <div className='size-7 rounded-lg bg-muted/50 flex items-center justify-center shrink-0 group-hover:bg-primary/10 transition-colors relative'>
-                                                                        {item.icon ? (
-                                                                            <item.icon className='size-3.5 text-muted-foreground group-hover:text-primary transition-colors' />
-                                                                        ) : (
-                                                                            <DotIcon className='size-3.5 text-muted-foreground' />
-                                                                        )}
-                                                                        <span className='absolute -top-1 -right-1 bg-muted text-muted-foreground text-[8px] font-bold px-1 rounded-full min-w-[12px] text-center'>
-                                                                            {index + 1}
-                                                                        </span>
-                                                                    </div>
-                                                                    <p className='text-xs font-medium truncate text-foreground/80 group-hover:text-foreground transition-colors'>
-                                                                        {item.title}
-                                                                    </p>
-                                                                </div>
-                                                                <Button
-                                                                    onClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        if (item.remove) item.remove();
-                                                                        setStatusBar(prev => ({
-                                                                            ...prev,
-                                                                            queue: prev.queue?.filter(q => q.UUID !== item.UUID)
-                                                                        }));
-                                                                    }}
-                                                                    size='icon'
-                                                                    variant='ghost'
-                                                                    className='size-6 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity hover:bg-destructive/10 hover:text-destructive'
-                                                                >
-                                                                    <X className='size-3' />
-                                                                </Button>
-                                                            </motion.div>
-                                                        ))}
-
-                                                        {/* Empty State */}
-                                                        {filteredItems.length === 0 && !isProcessing && (
-                                                            <motion.div
-                                                                initial={{ opacity: 0 }}
-                                                                animate={{ opacity: 1 }}
-                                                                transition={softEase}
-                                                                className='flex flex-col items-center justify-center text-center py-6'
-                                                            >
-                                                                <div className='size-10 rounded-full bg-muted/20 flex items-center justify-center mb-2'>
-                                                                    <QueueIcon className='size-5 text-muted-foreground/50' />
-                                                                </div>
-                                                                <p className='text-xs font-medium text-muted-foreground'>Queue is empty</p>
-                                                            </motion.div>
-                                                        )}
-                                                    </div>
-                                                </ScrollArea>
+                                                <QueuePanel status={statusBar} search={search} onSearch={setSearch}
+                                                    onClear={() => clearQueue(setStatusBar)} onCancel={() => void cancelJob()} />
                                             </motion.div>
                                         )}
                                     </AnimatePresence>

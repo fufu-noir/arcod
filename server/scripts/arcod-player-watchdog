@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# External liveness check: PM2 cannot detect a live Node process with a stuck event loop.
+set -euo pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PM2_HOME="${PM2_HOME:-/root/.pm2}"
+state="${STATE_DIRECTORY:-/run/arcod-player-watchdog}"
+mkdir -p "$state"
+chmod 700 "$state"
+exec 9>"$state/lock"
+flock -n 9 || exit 0
+
+# An intentional maintenance stop must stay stopped.
+status="$(pm2 jlist | node -e '
+let input = "";
+process.stdin.on("data", chunk => input += chunk).on("end", () => {
+  const player = JSON.parse(input).find(p => p.name === "arcod-player");
+  console.log(player?.pm2_env?.status || "missing");
+});')"
+if [[ "$status" != online ]]; then
+  rm -f "$state/failures"
+  exit 0
+fi
+
+if curl --noproxy '*' -fsS --connect-timeout 1 --max-time 3 \
+    http://127.0.0.1:5173/health 2>/dev/null | grep -q '"service":"arcod-player"'; then
+  rm -f "$state/failures"
+  exit 0
+fi
+
+failures=0
+[[ ! -f "$state/failures" ]] || read -r failures < "$state/failures"
+[[ "$failures" =~ ^[0-9]+$ ]] || failures=0
+failures=$((failures + 1))
+printf '%s\n' "$failures" > "$state/failures"
+echo "arcod-player health check failed ($failures consecutive checks)"
+(( failures >= 3 )) || exit 0
+
+now="$(date +%s)"
+last=0
+[[ ! -f "$state/last-restart" ]] || read -r last < "$state/last-restart"
+[[ "$last" =~ ^[0-9]+$ ]] || last=0
+if (( now - last < 300 )); then
+  echo "arcod-player restart suppressed by five-minute cooldown"
+  exit 0
+fi
+
+printf '%s\n' "$now" > "$state/last-restart"
+echo "Restarting unresponsive arcod-player only"
+pm2 restart arcod-player > /dev/null
+rm -f "$state/failures"

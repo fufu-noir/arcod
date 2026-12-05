@@ -1,3 +1,4 @@
+import { jobSignal, onJobAbort } from '../services/job-cancellation.js';
 /**
  * R2 Storage Client — S3-compatible
  * Drop-in replacement for aws/functions/src/s3.ts
@@ -35,7 +36,7 @@ export function buildPublicUrl(key: string): string {
 }
 
 function buildContentDisposition(fileName: string): string {
-    const ascii = fileName.replace(/[^\x20-\x7E]/g, '_');
+    const ascii = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
     try {
         const encoded = encodeURIComponent(fileName);
         return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
@@ -50,6 +51,7 @@ export async function uploadToR2(
     contentType: string,
     metadata?: Record<string, string>
 ): Promise<string> {
+    jobSignal()?.throwIfAborted();
     const fileName = path.basename(filePath);
     const fileSize = fs.statSync(filePath).size;
     const MULTIPART_THRESHOLD = 64 * 1024 * 1024; // 64 MB
@@ -64,7 +66,7 @@ export async function uploadToR2(
             ContentType: contentType,
             ContentDisposition: buildContentDisposition(fileName),
             Metadata: metadata,
-        }));
+        }), { abortSignal: jobSignal() });
     } else {
         const upload = new Upload({
             client: r2Client,
@@ -79,7 +81,8 @@ export async function uploadToR2(
             partSize: 8 * 1024 * 1024,
             queueSize: 4,
         });
-        await upload.done();
+        const detach = onJobAbort(() => { void upload.abort().catch(() => {}); });
+        try { await upload.done(); } finally { detach(); }
     }
 
     return buildPublicUrl(key);
@@ -151,12 +154,13 @@ export async function deleteFolder(prefix: string): Promise<number> {
     return deleted;
 }
 
-export async function generatePresignedUrl(key: string, expiresIn: number = 300): Promise<string> {
+export async function generatePresignedUrl(key: string, expiresIn: number = 300, fileName?: string): Promise<string> {
     const command = new GetObjectCommand({
         Bucket: BUCKET,
         Key: key,
+        ResponseContentDisposition: fileName ? buildContentDisposition(fileName) : undefined,
     });
-    return getSignedUrl(r2Client, command, { expiresIn });
+    return getSignedUrl(r2Client, command, { expiresIn: Math.min(900, Math.max(60, expiresIn)) });
 }
 
 export async function objectExistsInR2(key: string): Promise<boolean> {

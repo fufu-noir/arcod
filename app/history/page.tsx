@@ -6,6 +6,7 @@ import { Loader2, Download, Music, Disc, Trash2, Loader } from 'lucide-react';
 import Image from 'next/image';
 import { useToast } from '@/hooks/use-toast';
 import { useLibrary, type LibraryItem } from '@/lib/library-provider';
+import { errorCode } from '@/lib/error-codes';
 import axios from 'axios';
 
 interface AlbumGroup {
@@ -90,7 +91,7 @@ export default function HistoryPage() {
         try {
             const token = await user.getIdToken();
             const deletePromises = items.map(item =>
-                axios.delete(`${process.env.NEXT_PUBLIC_AWS_API_URL}/v2/downloads/${item.id}`, {
+                axios.delete(`/api/v2/downloads/${item.id}`, {
                     headers: { Authorization: token }
                 })
             );
@@ -107,7 +108,7 @@ export default function HistoryPage() {
             console.error("Error deleting item:", error);
             toast({
                 title: "Error",
-                description: error.response?.data?.error || "Failed to delete item.",
+                description: errorCode(error),
                 variant: "destructive"
             });
         }
@@ -123,14 +124,14 @@ export default function HistoryPage() {
                 [...album.tracks, album.zipDownload].filter(Boolean) as LibraryItem[]
             );
             await Promise.all(items.map(item =>
-                axios.delete(`${process.env.NEXT_PUBLIC_AWS_API_URL}/v2/downloads/${item.id}`, {
+                axios.delete(`/api/v2/downloads/${item.id}`, {
                     headers: { Authorization: token }
                 })
             ));
             toast({ title: "Deleted", description: `All downloads for "${artist.name}" deleted.` });
             await refreshLibrary();
         } catch (error: any) {
-            toast({ title: "Error", description: error.response?.data?.error || "Failed to delete.", variant: "destructive" });
+            toast({ title: "Error", description: errorCode(error), variant: "destructive" });
         } finally {
             setDeletingArtist(null);
         }
@@ -142,15 +143,13 @@ export default function HistoryPage() {
         setDeletingAll(true);
         try {
             const token = await user.getIdToken();
-            await Promise.all(libraryItems.map(item =>
-                axios.delete(`${process.env.NEXT_PUBLIC_AWS_API_URL}/v2/downloads/${item.id}`, {
-                    headers: { Authorization: token }
-                })
-            ));
+            await axios.delete('/api/v2/downloads', {
+                headers: { Authorization: token }
+            });
             toast({ title: "Library cleared", description: "All downloads have been deleted." });
             await refreshLibrary();
         } catch (error: any) {
-            toast({ title: "Error", description: error.response?.data?.error || "Failed to delete.", variant: "destructive" });
+            toast({ title: "Error", description: errorCode(error), variant: "destructive" });
         } finally {
             setDeletingAll(false);
         }

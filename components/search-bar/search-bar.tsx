@@ -5,10 +5,8 @@ import { Input } from '@/components/ui/input';
 import { Button } from '../ui/button';
 import { ArrowRightIcon, Loader2Icon, SearchIcon } from 'lucide-react';
 import { Label } from '../ui/label';
-import axios from 'axios';
 import { QobuzSearchResults } from '@/lib/qobuz-dl';
 import AutocompleteCard from './autocomplete-card';
-import { useCountry } from '@/lib/country-provider';
 import CountryPicker from '../country-picker';
 
 
@@ -25,12 +23,10 @@ const SearchBar = ({
 }) => {
     const [searchInput, setSearchInput] = useState(query);
     const [results, setResults] = useState<QobuzSearchResults | null>(null);
-    const [loading, setLoading] = useState<boolean>(false);
+    const [loading] = useState<boolean>(false);
     const [showCard, setShowCard] = useState(false);
-    const [controller, setController] = useState<AbortController>(new AbortController());
 
     const inputRef = useRef<HTMLInputElement>(null);
-    const { country } = useCountry();
 
 
     useEffect(() => {
@@ -54,41 +50,7 @@ const SearchBar = ({
     }, []);
 
     useEffect(() => {
-        if (searching) controller.abort();
-    }, [searching]);
-
-
-
-    const fetchResults = async () => {
-        controller.abort();
-        if (searchInput.trim().length === 0) {
-            return;
-        }
-
-        setLoading(true);
-
-        const newController = new AbortController();
-        setController(newController);
-
-        try {
-            setTimeout(async () => {
-                try {
-                    const response = await axios.get(`/api/get-music?q=${searchInput}&offset=0`, {
-                        headers: {
-                            'Token-Country': country
-                        },
-                        signal: newController.signal
-                    });
-                    if (response.status === 200) setResults(response.data.data);
-                } catch { }
-            }, 200);
-        } catch { }
-
-        setLoading(false);
-    };
-
-    useEffect(() => {
-        fetchResults();
+        setResults(null);
     }, [searchInput]);
 
     return (
@@ -110,7 +72,6 @@ const SearchBar = ({
                     autoComplete='off'
                     onFocus={(event: React.FocusEvent<HTMLInputElement>) => {
                         setShowCard(true);
-                        if (event.currentTarget.value.trim().length > 0) fetchResults();
                     }}
                     onBlur={() => setTimeout(() => setShowCard(false), 50)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {

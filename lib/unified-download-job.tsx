@@ -1,13 +1,16 @@
 'use client';
+import { DiscographyContentFilter } from './discography-filter';
 import { FFmpegType } from './ffmpeg-functions';
 import { FetchedQobuzAlbum, QobuzAlbum, QobuzArtistResults, QobuzTrack } from './qobuz-dl';
 import { SettingsProps } from './settings-provider';
 import { StatusBarProps } from '@/components/status-bar/status-bar';
 import { createCloudDownloadJob, downloadArtistDiscographyCloud } from './cloud-download-job';
+import { createDownloadJob, downloadArtistDiscography } from './download-job';
 import { LibraryItem } from './library-provider';
+import { resolveDownloadMode } from './local-mode-policy';
 import { getDownloadUrlV2, createDownloadV2 } from './download-service-v2';
 
-export type DownloadMode = 'cloud';
+export type DownloadMode = 'cloud' | 'local';
 
 /**
  * Downloads a file directly from an existing library item.
@@ -19,6 +22,15 @@ export const downloadFromLibrary = async (
     authToken?: string
 ) => {
     let downloadUrl = libraryItem.url;
+
+    if (libraryItem.source === 'qobuz-local') {
+        toast({
+            title: 'Local library item',
+            description: 'This item was downloaded locally on a device and is not stored on ARCOD cloud. Start a new download to get the file again.',
+            variant: 'destructive'
+        });
+        return;
+    }
 
     if (!downloadUrl && authToken) {
         try {
@@ -64,8 +76,8 @@ export const downloadFromLibrary = async (
 
     if (!downloadUrl) {
         toast({
-            title: 'File unavailable',
-            description: 'This file is no longer available for download. It may have been deleted.',
+            title: 'Local library item',
+            description: 'This item was downloaded locally on a device and is not stored on ARCOD cloud. Start a new download to get the file again.',
             variant: 'destructive'
         });
         return;
@@ -99,7 +111,23 @@ export const createUnifiedDownloadJob = async (
     setFetchedAlbumData?: React.Dispatch<React.SetStateAction<FetchedQobuzAlbum | null>>,
     country?: string
 ) => {
-    // Cloud only - no local fallback
+    try { mode = await resolveDownloadMode(mode); } catch (error) {
+        toast({ title: 'Download unavailable', description: (error as Error).message, variant: 'destructive' });
+        return;
+    }
+    if (process.env.NEXT_PUBLIC_CLOUD_DOWNLOADS_DISABLED === 'true' || mode === 'local') {
+        return createDownloadJob(
+            result,
+            setStatusBar,
+            ffmpegState,
+            settings,
+            toast,
+            fetchedAlbumData,
+            setFetchedAlbumData,
+            country
+        );
+    }
+
     return createCloudDownloadJob(
         result,
         setStatusBar,
@@ -121,9 +149,30 @@ export async function downloadArtistDiscographyUnified(
     toast: (toast: any) => void,
     ffmpegState: FFmpegType,
     mode: DownloadMode,
-    country?: string
+    country?: string,
+    contentFilter: DiscographyContentFilter = 'all',
+    signal?: AbortSignal
 ) {
-    // Cloud only - no local fallback
+    try { mode = await resolveDownloadMode(mode); } catch (error) {
+        toast({ title: 'Download unavailable', description: (error as Error).message, variant: 'destructive' });
+        return;
+    }
+    if (process.env.NEXT_PUBLIC_CLOUD_DOWNLOADS_DISABLED === 'true' || mode === 'local') {
+        return downloadArtistDiscography(
+            artistResults,
+            setArtistResults,
+            fetchMore,
+            type,
+            setStatusBar,
+            settings,
+            toast,
+            ffmpegState,
+            country,
+            contentFilter,
+            signal
+        );
+    }
+
     return downloadArtistDiscographyCloud(
         artistResults,
         setArtistResults,
@@ -132,6 +181,8 @@ export async function downloadArtistDiscographyUnified(
         setStatusBar,
         settings,
         toast,
-        country
+        country,
+        contentFilter,
+        signal
     );
 }

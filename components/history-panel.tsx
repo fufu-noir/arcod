@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useState, useCallback, useMemo, memo, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '@/components/auth-provider';
 import { Button } from '@/components/ui/button';
 import { Loader2, Download, Music, Disc, Trash2, X, ChevronRight, Calendar, Album, Loader } from 'lucide-react';
@@ -10,9 +10,10 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import axios from 'axios';
 import { useStatusBar } from '@/lib/status-bar/context';
 import { useSettings } from '@/lib/settings-provider';
+import { errorCode } from '@/lib/error-codes';
 import { useCountry } from '@/lib/country-provider';
 import { createDownloadV2, waitForDownloadV2, getDownloadUrlV2, downloadFile, type DownloadStatusV2 } from '@/lib/download-service-v2';
-import { supabase } from '@/lib/supabase-config';
+import { getFreshAuthToken } from '@/lib/auth-token';
 import { useLibrary, type LibraryItem } from '@/lib/library-provider';
 
 interface AlbumGroup {
@@ -150,7 +151,7 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
         fetchingArtistImages.current.add(lookupKey);
 
         try {
-            const response = await axios.get(`${process.env.NEXT_PUBLIC_AWS_API_URL}/artist-image`, {
+            const response = await axios.get('/api/artist-image', {
                 params: { name: artist.name }
             });
             setArtistImages(prev => ({ ...prev, [lookupKey]: response.data?.imageUrl || null }));
@@ -245,7 +246,7 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
             const token = await user.getIdToken();
 
             await Promise.all(items.map(item => {
-                const endpoint = `${process.env.NEXT_PUBLIC_AWS_API_URL}/v2/downloads/${item.id}`;
+                const endpoint = `/api/v2/downloads/${item.id}`;
                 return axios.delete(endpoint, {
                     headers: { Authorization: token }
                 });
@@ -257,7 +258,7 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
             console.error('Delete failed:', error);
             toast({
                 title: "Error",
-                description: "Failed to delete album. Please try again.",
+                description: errorCode(error),
                 variant: 'destructive'
             });
         } finally {
@@ -274,11 +275,11 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
         setDeletingTracks(prev => new Set(prev).add(item.id));
         try {
             const token = await user.getIdToken();
-            await axios.delete(`${process.env.NEXT_PUBLIC_AWS_API_URL}/v2/downloads/${item.id}`, { headers: { Authorization: token } });
+            await axios.delete(`/api/v2/downloads/${item.id}`, { headers: { Authorization: token } });
             toast({ title: "Deleted", description: "Track removed from library" });
             await refreshLibrary();
         } catch {
-            toast({ title: "Error", description: "Failed to delete track.", variant: "destructive" });
+            toast({ title: "Error", description: errorCode('Failed to delete track.'), variant: "destructive" });
         } finally {
             setDeletingTracks(prev => { const next = new Set(prev); next.delete(item.id); return next; });
         }
@@ -293,12 +294,12 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
                 [...album.tracks, album.zipDownload].filter(Boolean) as LibraryItem[]
             );
             await Promise.all(items.map(item =>
-                axios.delete(`${process.env.NEXT_PUBLIC_AWS_API_URL}/v2/downloads/${item.id}`, { headers: { Authorization: token } })
+                axios.delete(`/api/v2/downloads/${item.id}`, { headers: { Authorization: token } })
             ));
             toast({ title: "Deleted", description: `All downloads for "${artist.name}" deleted.` });
             await refreshLibrary();
         } catch {
-            toast({ title: "Error", description: "Failed to delete.", variant: "destructive" });
+            toast({ title: "Error", description: errorCode('Failed to delete.'), variant: "destructive" });
         } finally {
             setDeletingArtist(null);
         }
@@ -309,13 +310,11 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
         setDeletingAll(true);
         try {
             const token = await user.getIdToken();
-            await Promise.all(libraryItems.map(item =>
-                axios.delete(`${process.env.NEXT_PUBLIC_AWS_API_URL}/v2/downloads/${item.id}`, { headers: { Authorization: token } })
-            ));
+            await axios.delete('/api/v2/downloads', { headers: { Authorization: token } });
             toast({ title: "Library cleared", description: "All downloads have been deleted." });
             await refreshLibrary();
-        } catch {
-            toast({ title: "Error", description: "Failed to clear library.", variant: "destructive" });
+        } catch (error: any) {
+            toast({ title: "Error", description: errorCode(error), variant: "destructive" });
         } finally {
             setDeletingAll(false);
         }
@@ -393,8 +392,7 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
 
             toast({ title: 'Re-downloading', description: `${artistName} - ${albumTitle}` });
 
-            const { data: session } = await supabase.auth.getSession();
-            const authToken = session.session?.access_token;
+            const authToken = await getFreshAuthToken();
             const { id: jobId, accessToken } = await createDownloadV2(request as any, authToken);
 
             const finalStatus = await waitForDownloadV2(
@@ -419,9 +417,9 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
             refreshLibrary();
         } catch (error: any) {
             if (error.response?.status === 429) {
-                toast({ title: "Rate limit reached", description: "Too many downloads. Try again later.", variant: 'destructive' });
+                toast({ title: "Rate limit reached", description: errorCode('Too many requests. Try again later.'), variant: 'destructive' });
             } else {
-                toast({ title: "Download failed", description: error.response?.data?.error || "Failed to download", variant: 'destructive' });
+                toast({ title: "Download failed", description: errorCode(error), variant: 'destructive' });
             }
         } finally {
             setDownloadingItems(prev => {
@@ -432,130 +430,30 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
         }
     }, [user, downloadingItems, toast, onClose, setStatusBar, settings, country, refreshLibrary]);
 
-    // Memoized extract colors function
-    const extractColors = useCallback((imageUrl: string): Promise<string[]> => {
-        return new Promise((resolve) => {
-            const img = new window.Image();
-            img.crossOrigin = 'anonymous';
-            img.onload = () => {
-                const canvas = document.createElement('canvas');
-                const ctx = canvas.getContext('2d');
-                if (!ctx) {
-                    resolve(['#6366f1', '#8b5cf6', '#ec4899', '#f43f5e', '#f97316']);
-                    return;
-                }
-                canvas.width = 50;
-                canvas.height = 50;
-                ctx.drawImage(img, 0, 0, 50, 50);
-                const imageData = ctx.getImageData(0, 0, 50, 50).data;
-
-                const colors: { [key: string]: number } = {};
-                for (let i = 0; i < imageData.length; i += 16) {
-                    const r = imageData[i];
-                    const g = imageData[i + 1];
-                    const b = imageData[i + 2];
-                    if ((r + g + b) < 60 || (r + g + b) > 700) continue;
-                    const color = `rgb(${Math.round(r / 32) * 32}, ${Math.round(g / 32) * 32}, ${Math.round(b / 32) * 32})`;
-                    colors[color] = (colors[color] || 0) + 1;
-                }
-
-                const sorted = Object.entries(colors).sort((a, b) => b[1] - a[1]).slice(0, 6).map(c => c[0]);
-                resolve(sorted.length > 0 ? sorted : ['#6366f1', '#8b5cf6', '#ec4899', '#f43f5e', '#f97316']);
-            };
-            img.onerror = () => {
-                resolve(['#6366f1', '#8b5cf6', '#ec4899', '#f43f5e', '#f97316']);
-            };
-            img.src = imageUrl;
-        });
-    }, []);
-
-    const ParticleEffect = memo(({ isActive, imageUrl }: { isActive: boolean; imageUrl?: string }) => {
-        const [colors, setColors] = useState<string[]>(['#6366f1', '#8b5cf6', '#ec4899']);
-        const particles = useMemo(() => Array.from({ length: 30 }, (_, i) => ({
-            id: i,
-            x: Math.random() * 100,
-            y: Math.random() * 100,
-            size: Math.random() * 8 + 3,
-            delay: Math.random() * 0.4,
-            duration: 0.6 + Math.random() * 0.4,
-            colorIndex: Math.floor(Math.random() * 6),
-            velocityX: (Math.random() - 0.5) * 60,
-            velocityY: -40 - Math.random() * 50,
-        })), []);
-
-        useEffect(() => {
-            if (isActive && imageUrl) {
-                extractColors(imageUrl).then(setColors);
-            }
-        }, [isActive, imageUrl]);
-
-        if (!isActive) return null;
-
-        return (
-            <div className="absolute inset-0 pointer-events-none overflow-hidden z-20">
-                {particles.map((particle) => (
-                    <motion.div
-                        key={particle.id}
-                        className="absolute rounded-full"
-                        style={{
-                            left: `${particle.x}%`,
-                            top: `${particle.y}%`,
-                            width: particle.size,
-                            height: particle.size,
-                            backgroundColor: colors[particle.colorIndex % colors.length],
-                            boxShadow: `0 0 ${particle.size}px ${colors[particle.colorIndex % colors.length]}`,
-                        }}
-                        initial={{ opacity: 1, scale: 1, y: 0, x: 0 }}
-                        animate={{
-                            opacity: 0,
-                            scale: 0.3,
-                            y: particle.velocityY,
-                            x: particle.velocityX,
-                        }}
-                        transition={{
-                            duration: particle.duration,
-                            delay: particle.delay,
-                            ease: "easeOut",
-                        }}
-                    />
-                ))}
-            </div>
-        );
-    });
-
-    ParticleEffect.displayName = 'ParticleEffect';
 
     const totalAlbums = Object.values(history).reduce((acc, artist) => acc + Object.keys(artist.albums).length, 0);
     const overlayVariants = {
-        initial: { opacity: 0, backdropFilter: 'blur(0px)' },
+        initial: { opacity: 0 },
         open: {
             opacity: 1,
-            backdropFilter: 'blur(12px)',
-            transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] as const }
+            transition: { duration: 0.25, ease: [0.16, 1, 0.3, 1] as const }
         },
         closed: {
             opacity: 0,
-            backdropFilter: 'blur(0px)',
-            transition: { duration: 0.24, ease: [0.4, 0, 1, 1] as const }
+            transition: { duration: 0.2, ease: [0.4, 0, 1, 1] as const }
         }
     };
     const drawerVariants = {
-        initial: { x: 88, opacity: 0, scale: 0.965, rotateY: -7, filter: 'blur(14px)' },
+        initial: { x: 80, opacity: 0 },
         open: {
             x: 0,
             opacity: 1,
-            scale: 1,
-            rotateY: 0,
-            filter: 'blur(0px)',
-            transition: { duration: 0.42, ease: [0.16, 1, 0.3, 1] as const }
+            transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] as const }
         },
         closed: {
-            x: 64,
+            x: 60,
             opacity: 0,
-            scale: 0.978,
-            rotateY: -5,
-            filter: 'blur(10px)',
-            transition: { duration: 0.28, ease: [0.4, 0, 1, 1] as const }
+            transition: { duration: 0.2, ease: [0.4, 0, 1, 1] as const }
         }
     };
 
@@ -573,7 +471,7 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
                         animate="open"
                         exit="closed"
                         variants={overlayVariants}
-                        className="fixed inset-0 bg-black/45 backdrop-blur-md z-[100]"
+                        className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[100]"
                         onClick={onClose}
                     />
                     <motion.div
@@ -581,10 +479,10 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
                         animate="open"
                         exit="closed"
                         variants={drawerVariants}
-                        style={{ transformPerspective: 1800, willChange: 'transform, opacity, filter' }}
-                        className="fixed right-0 top-0 h-full w-full max-w-2xl origin-right overflow-hidden bg-background/95 backdrop-blur-xl border-l border-border/50 shadow-[0_28px_120px_-28px_rgba(0,0,0,0.75)] z-[101] flex flex-col"
+                        className="fixed right-0 top-0 h-full w-full max-w-2xl overflow-hidden bg-background border-l border-border/50 shadow-2xl z-[101] flex flex-col"
+                        data-island-hide
                     >
-                        <div className="pointer-events-none absolute inset-0 z-0" style={{ background: 'radial-gradient(circle at top left, hsl(var(--primary) / 0.14), transparent 34%), linear-gradient(180deg, rgba(255,255,255,0.045), transparent 22%)' }} />
+                        <div className="pointer-events-none absolute inset-0 z-0 bg-gradient-to-b from-primary/5 to-transparent" />
 
                         <div className="relative z-10 flex h-full flex-col">
                             {/* HEADER */}
@@ -656,11 +554,10 @@ export function HistoryPanel({ isOpen, onClose }: HistoryPanelProps) {
                                                                     const canExpand = album.tracks.length > 0;
                                                                     const isAlbumExpanded = expandedAlbum === albumKey;
                                                                     return (
-                                                                        <motion.div key={album.title} initial={{ opacity: 0, x: -10 }} animate={{ opacity: isDeleting ? 0 : 1, x: 0, scale: isDeleting ? 0.8 : 1, filter: isDeleting ? 'blur(4px)' : 'blur(0px)' }} transition={{ delay: isDeleting ? 0 : albumIndex * 0.03, duration: isDeleting ? 0.6 : 0.2 }} className="rounded-lg hover:bg-muted/50 transition-all relative overflow-hidden" data-confirm-container>
+                                                                        <motion.div key={album.title} initial={{ opacity: 0, x: -10 }} animate={{ opacity: isDeleting ? 0 : 1, x: 0 }} transition={{ delay: isDeleting ? 0 : albumIndex * 0.03, duration: 0.2 }} className="rounded-lg hover:bg-muted/50 transition-all relative overflow-hidden" data-confirm-container>
                                                                             <div className="flex items-stretch">
                                                                                 <motion.div className="group flex items-center gap-3 p-2 flex-1 min-w-0" animate={{ x: isConfirming ? -100 : 0, opacity: isConfirming ? 0.5 : 1 }} transition={{ type: 'spring', damping: 25, stiffness: 300 }}>
-                                                                                    <ParticleEffect isActive={isDeleting} imageUrl={album.image} />
-                                                                                    <div className="relative w-14 h-14 rounded-lg overflow-hidden bg-muted/50 flex-shrink-0 shadow-sm">{album.image ? <Image src={album.image} alt={album.title} fill className="object-cover group-hover:scale-105 transition-transform duration-300" unoptimized /> : <div className="w-full h-full flex items-center justify-center"><Disc className="w-6 h-6 text-muted-foreground/30" /></div>}</div>
+                                                                                    <div className="relative w-14 h-14 rounded-lg overflow-hidden bg-muted/50 flex-shrink-0 shadow-sm">{album.image ? <Image src={album.image} alt={album.title} fill className="object-cover" unoptimized /> : <div className="w-full h-full flex items-center justify-center"><Disc className="w-6 h-6 text-muted-foreground/30" /></div>}</div>
                                                                                     <div
                                                                                         className={`flex-1 min-w-0 ${canExpand ? 'cursor-pointer' : ''}`}
                                                                                         onClick={() => canExpand && setExpandedAlbum(isAlbumExpanded ? null : albumKey)}

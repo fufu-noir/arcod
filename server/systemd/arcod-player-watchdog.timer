@@ -1,0 +1,11 @@
+[Unit]
+Description=Check ARCOD player liveness every 30 seconds
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Unit=arcod-player-watchdog.service
+
+[Install]
+WantedBy=timers.target

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { QobuzTrack } from './qobuz-dl';
+import { getFreshAuthToken } from './auth-token';
 
 /**
  * Lyrics result with source info
@@ -11,12 +12,14 @@ export interface LyricsResult {
     timing?: string; // 'Line' or 'Word' for Apple Music TTML
 }
 
-// Apple Music TTML Lyrics Service URL (deployed on AWS Lambda via API Gateway)
-const LYRICS_SERVICE_URL = process.env.NEXT_PUBLIC_LYRICS_SERVICE_URL || process.env.NEXT_PUBLIC_AWS_API_URL || '';
+// Defaults to the signed Next.js proxy; direct backend lyrics access is blocked.
+const LYRICS_SERVICE_URL = process.env.NEXT_PUBLIC_LYRICS_SERVICE_URL || '/api';
 
 
 // Cache for lyrics to avoid re-fetching
-const lyricsCache = new Map<string, string | null>();
+const lyricsCache = new Map<string, string>();
+const pendingLyrics = new Map<string, Promise<string | null>>();
+const MAX_CACHED_LYRICS = 500;
 
 /**
  * Clean track/artist names for better API matching
@@ -40,10 +43,13 @@ async function fetchFromAppleMusic(
     trackTitle: string,
     artistName: string,
     albumTitle: string,
-    duration: number
+    duration: number,
+    signal?: AbortSignal
 ): Promise<LyricsResult | null> {
     try {
         console.log(`[Apple Music] Fetching TTML lyrics for: ${artistName} - ${trackTitle}`);
+        const accessToken = await getFreshAuthToken();
+        if (!accessToken) return null;
 
         const response = await axios.post(
             `${LYRICS_SERVICE_URL}/lyrics`,
@@ -54,7 +60,11 @@ async function fetchFromAppleMusic(
                 duration: Math.round(duration)
             },
             {
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${accessToken}`,
+                },
+                signal,
                 timeout: 15000
             }
         );
@@ -94,14 +104,16 @@ async function fetchFromAppleMusic(
  * Uses only Apple Music as the source for high-quality synced lyrics
  */
 export async function fetchLyrics(
-    track: QobuzTrack
+    track: QobuzTrack,
+    signal?: AbortSignal
 ): Promise<string | null> {
+    signal?.throwIfAborted();
     const trackTitle = track.title;
     const artistName = track.performer?.name || track.album?.artist?.name || 'Unknown Artist';
     const albumTitle = track.album?.title || 'Unknown Album';
     const duration = track.duration;
 
-    const cacheKey = `${trackTitle}-${artistName}-${albumTitle}-${duration}`;
+    const cacheKey = JSON.stringify([trackTitle, artistName, albumTitle, duration]);
 
     // Check cache first
     if (lyricsCache.has(cacheKey)) {
@@ -110,18 +122,22 @@ export async function fetchLyrics(
         return cached || null;
     }
 
-    console.log(`[Lyrics] Fetching Apple Music TTML for: ${artistName} - ${trackTitle}`);
+    const pending = signal ? undefined : pendingLyrics.get(cacheKey);
+    if (pending) return pending;
 
-    // Fetch from Apple Music TTML service only
-    const result = await fetchFromAppleMusic(trackTitle, artistName, albumTitle, duration);
-
-    if (result) {
-        console.log(`[Lyrics] Found ${result.synced ? 'synced' : 'plain'} lyrics from ${result.source} (${result.timing || 'unknown'} timing) for: ${trackTitle}`);
+    const request = (async () => {
+        const result = await fetchFromAppleMusic(trackTitle, artistName, albumTitle, duration, signal);
+        if (!result?.lyrics) return null;
+        if (lyricsCache.size >= MAX_CACHED_LYRICS) {
+            lyricsCache.delete(lyricsCache.keys().next().value!);
+        }
         lyricsCache.set(cacheKey, result.lyrics);
         return result.lyrics;
+    })();
+    if (!signal) pendingLyrics.set(cacheKey, request);
+    try {
+        return await request;
+    } finally {
+        if (!signal) pendingLyrics.delete(cacheKey);
     }
-
-    console.log(`[Lyrics] No lyrics found for: ${trackTitle}`);
-    lyricsCache.set(cacheKey, null);
-    return null;
 }

@@ -6,11 +6,21 @@ import db, {
     cleanupExpiredBans,
     cleanupOldGuestLimits,
     cleanupOldUrlRateLimits,
+    cleanupOldQobuzRequestEvents,
+    cleanupExpiredQobuzResponseCache,
+    cleanupExpiredQobuzStreamUrlCache,
     getExpiredDownloadsWithFiles,
     updateDownload,
     deleteDownload,
+    failStaleActiveJobs,
+    failStaleLocalDownloads,
+    releaseExpiredWorkerJobs,
+    resetOrphanedActiveJobs,
 } from '../db/client.js';
+import { config } from '../config.js';
 import { deleteFolder, extractKeyFromUrl } from '../storage/r2.js';
+import { cleanupAntibotMemory } from './antibot.js';
+import { getRotationQobuzTokens } from '../db/client.js';
 
 export function startScheduledTasks(): void {
     console.log('[Cron] Starting scheduled tasks');
@@ -21,8 +31,12 @@ export function startScheduledTasks(): void {
             const bans = cleanupExpiredBans();
             const guests = cleanupOldGuestLimits();
             const urls = cleanupOldUrlRateLimits();
-            if (bans + guests + urls > 0) {
-                console.log(`[Cron] Cleaned up: ${bans} expired bans, ${guests} guest limits, ${urls} URL limits`);
+            const qobuzEvents = cleanupOldQobuzRequestEvents(7 * 24);
+            const qobuzCache = cleanupExpiredQobuzResponseCache();
+            const streamUrls = cleanupExpiredQobuzStreamUrlCache();
+            const memoryEntries = cleanupAntibotMemory();
+            if (bans + guests + urls + qobuzEvents + qobuzCache + streamUrls + memoryEntries > 0) {
+                console.log(`[Cron] Cleaned up: ${bans} expired bans, ${guests} guest limits, ${urls} URL limits, ${qobuzEvents} Qobuz events, ${qobuzCache} cached Qobuz responses, ${streamUrls} cached stream URLs, ${memoryEntries} in-memory rate entries`);
             }
         } catch (err) {
             console.error('[Cron] Cleanup error:', err);
@@ -57,6 +71,29 @@ export function startScheduledTasks(): void {
         }
     });
 
+    // Every 2 minutes: release expired worker leases + fail stale jobs
+    cron.schedule('*/2 * * * *', () => {
+        try {
+            const localFailed = failStaleLocalDownloads();
+            if (localFailed > 0) console.log(`[Cron] Local heartbeat timeout: failed ${localFailed} job(s)`);
+            const failed = failStaleActiveJobs(30 * 60 * 1000);
+            if (failed > 0) console.log(`[Cron] Stale sweeper: failed ${failed} job(s)`);
+            const released = releaseExpiredWorkerJobs(config.worker.leaseTimeoutMs);
+            if (released > 0) console.log(`[Cron] Released ${released} expired worker job(s)`);
+        } catch (err) {
+            console.error('[Cron] Stale job sweep error:', err);
+        }
+    });
+
+    // On startup: reset orphaned jobs
+    const orphaned = resetOrphanedActiveJobs();
+    if (orphaned > 0) console.log(`[Cron] Reset ${orphaned} orphaned active jobs to pending`);
+
+    // Every minute: check token shift rotation
+    cron.schedule('* * * * *', () => {
+        try { getRotationQobuzTokens(); } catch {}
+    });
+
     // Every hour: fail stuck jobs
     cron.schedule('0 * * * *', () => {
         try {
@@ -65,7 +102,7 @@ export function startScheduledTasks(): void {
 
             // Find stuck processing/downloading jobs
             const stuck = db.prepare(`
-        SELECT id FROM downloads WHERE status IN ('processing', 'downloading') AND updatedAt < ?
+        SELECT id FROM downloads WHERE status IN ('processing', 'downloading') AND source IS NOT 'qobuz-local' AND updatedAt < ?
       `).all(cutoff) as any[];
 
             for (const job of stuck) {

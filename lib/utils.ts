@@ -86,9 +86,32 @@ export async function resizeImage(imageURL: string, maxSize: number, quality: nu
 }
 
 export function formatCustomTitle(titleSetting: string, result: QobuzAlbum | QobuzTrack): string {
+    const isTrack = 'album' in result;
+    const album = isTrack ? result.album : result;
+    const releasedAt = album?.release_date_original
+        ? new Date(album.release_date_original).getFullYear()
+        : result.released_at
+            ? new Date(result.released_at * 1000).getFullYear()
+            : '';
+    const trackNumber = isTrack ? String(result.track_number || 1).padStart(2, '0') : '';
+    const discNumber = isTrack ? String(result.media_number || 1).padStart(2, '0') : '';
+    const replacements: Record<string, string> = {
+        artist: formatArtists(result),
+        artists: formatArtists(result),
+        name: formatTitle(result),
+        album: album ? formatTitle(album) : '',
+        year: String(releasedAt),
+        track: trackNumber,
+        disc: discNumber,
+        genre: album?.genre?.name || '',
+        version: result.version || '',
+        duration: String(formatDuration(result.duration))
+    };
+
     return titleSetting
-        .replaceAll('{artists}', formatArtists(result))
-        .replaceAll('{name}', formatTitle(result))
-        .replaceAll('{year}', String(new Date(result.released_at * 1000).getFullYear()))
-        .replaceAll('{duration}', String(formatDuration(result.duration)));
+        .replace(/\{\s*(artists?|name|album|year|track|disc|genre|version|duration)\s*\}/gi, (_match, key: string) => {
+            return replacements[key.toLowerCase()] ?? '';
+        })
+        .replace(/\s+/g, ' ')
+        .trim();
 }

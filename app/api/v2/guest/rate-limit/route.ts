@@ -1,18 +1,24 @@
 /**
  * API Route: Guest Rate Limit
- * Proxies to AWS Lambda V2 API to get guest download rate limit status
+ * Proxies to the ARCOD backend V2 API to get guest download rate limit status
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { getTrustedClientIp } from '@/lib/server/client-ip';
+import { signBackendRequest } from '@/lib/server/api-proxy-signature';
 
-const AWS_API_URL = process.env.NEXT_PUBLIC_AWS_API_URL || process.env.AWS_API_URL || '';
+const BACKEND_URL = process.env.INTERNAL_API_URL || '';
 
 export async function GET(request: NextRequest) {
     try {
         const clientIp = getTrustedClientIp(request);
 
+        const url = new URL(`${BACKEND_URL}/v2/guest/rate-limit`);
+        const timestamp = String(Math.floor(Date.now() / 1000));
         const headers: Record<string, string> = {
             'Content-Type': 'application/json',
+            'X-Arcod-Proxy': 'web',
+            'X-Arcod-Proxy-Timestamp': timestamp,
+            'X-Arcod-Proxy-Signature': signBackendRequest('GET', `${url.pathname}${url.search}`, timestamp),
         };
 
         if (clientIp) {
@@ -20,7 +26,7 @@ export async function GET(request: NextRequest) {
             headers['X-Real-IP'] = clientIp;
         }
 
-        const response = await fetch(`${AWS_API_URL}/v2/guest/rate-limit`, {
+        const response = await fetch(url.toString(), {
             method: 'GET',
             headers
         });

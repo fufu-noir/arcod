@@ -54,7 +54,7 @@ export const useLibrary = () => {
 const CACHE_DURATION_MS = 2 * 60 * 1000;
 
 function hasLibraryFile(item: LibraryItem): boolean {
-    return true;
+    return item.source === 'qobuz-local' || item.hasFile !== false || !!item.url;
 }
 
 function normalizeLibraryText(value: string | undefined): string {
@@ -77,7 +77,8 @@ function findLibraryItem(
 
     const exactMatch = libraryItems.find((item) =>
         String(item.metadata?.id) === idStr &&
-        hasLibraryFile(item)
+        hasLibraryFile(item) &&
+        item.source !== 'qobuz-local'
     );
 
     if (exactMatch || !hints?.title) {
@@ -88,7 +89,7 @@ function findLibraryItem(
     const normalizedArtist = normalizeLibraryText(hints.artistName);
 
     return libraryItems.find((item) => {
-        if (!hasLibraryFile(item)) return false;
+        if (!hasLibraryFile(item) || item.source === 'qobuz-local') return false;
         if (hints.type && item.type !== hints.type) return false;
 
         const itemTitles = [item.metadata?.title, item.metadata?.albumTitle]
@@ -111,7 +112,7 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
     const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const [isFreshLoad, setIsFreshLoad] = useState(true);
-    const { user } = useAuth();
+    const { user, logout } = useAuth();
 
     // refs to avoid re-creating callbacks
     const fetchInProgress = useRef(false);
@@ -157,18 +158,13 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
                 try {
                     const token = await user.getIdToken();
 
-                    // If token is empty, auth isn't ready yet — wait and retry
                     if (!token) {
-                        if (attempt < MAX_RETRIES) {
-                            console.log(`[Library] Empty token, retrying in 1.5s (attempt ${attempt + 1}/${MAX_RETRIES})`);
-                            await new Promise(r => setTimeout(r, 1500));
-                            continue;
-                        }
-                        throw new Error('Could not get auth token');
+                        void logout();
+                        return;
                     }
 
                     // Single call to V2 endpoint — it already merges V2 + legacy data server-side
-                    const response = await axios.get(`${process.env.NEXT_PUBLIC_AWS_API_URL}/v2/downloads`, {
+                    const response = await axios.get('/api/v2/downloads', {
                         headers: { Authorization: token }
                     });
 
@@ -194,7 +190,7 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
                                     image: item.metadata?.image || item.coverUrl
                                 },
                                 type,
-                                source: 'qobuz',
+                                source: item.source || 'qobuz',
                                 fileSize: item.fileSize,
                                 notSaved: item.notSaved ?? !hasFile,
                                 createdAt: item.createdAt
@@ -219,9 +215,12 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
                 } catch (error: any) {
                     const status = error?.response?.status;
 
-                    // Retry on 401 (token not ready) or network errors
-                    if (attempt < MAX_RETRIES && (status === 401 || !status)) {
-                        console.log(`[Library] Fetch failed (${status || 'network'}), retrying in 1.5s (attempt ${attempt + 1}/${MAX_RETRIES})`);
+                    if (status === 401) {
+                        void logout();
+                        return;
+                    }
+                    if (attempt < MAX_RETRIES && !status) {
+                        console.log(`[Library] Fetch failed (network), retrying in 1.5s (attempt ${attempt + 1}/${MAX_RETRIES})`);
                         await new Promise(r => setTimeout(r, 1500));
                         continue;
                     }
@@ -230,13 +229,13 @@ export const LibraryProvider: React.FC<{ children: ReactNode }> = ({ children })
                 }
             }
         } catch (error) {
-            console.error('Error fetching library from AWS:', error);
+            console.error('Error fetching library from the backend:', error);
         } finally {
             setIsLoading(false);
             setIsFreshLoad(false);
             fetchInProgress.current = false;
         }
-    }, [user]);
+    }, [user, logout]);
 
     // Re-fetch when user changes
     useEffect(() => {

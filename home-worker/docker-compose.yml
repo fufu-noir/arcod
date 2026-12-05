@@ -1,7 +1,7 @@
 services:
-  worker:
+  node:
     build: .
     env_file: .env
     restart: unless-stopped
     volumes:
-      - ./processing:/tmp/arcod-processing
+      - ./tmp:/dev/shm/pipeline-tmp

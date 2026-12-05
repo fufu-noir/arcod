@@ -1,0 +1,26 @@
+// Local-only report backend. Real sign-in, isolated SQLite, no download workers/scheduler.
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import fs from 'node:fs';
+import dotenv from 'dotenv';
+import Fastify from 'fastify';
+import Database from 'better-sqlite3';
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+dotenv.config({ path: path.join(root, '.env') });
+const playerEnv = dotenv.parse(fs.readFileSync(path.join(root, 'arcod-player/.env')));
+process.env.SUPABASE_URL ||= process.env.NEXT_PUBLIC_SUPABASE_URL || playerEnv.VITE_SUPABASE_URL;
+process.env.SUPABASE_ANON_KEY ||= process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || playerEnv.VITE_SUPABASE_ANON_KEY;
+const { authenticateRequest, isAdmin } = await import('../dist/auth/supabase.js');
+const { issueRoutes } = await import('../dist/routes/issues.js');
+const dir = path.join(root, '.local');
+fs.mkdirSync(dir, { recursive:true, mode:0o700 });
+const file = path.join(dir, 'issue-reports.db');
+const db = new Database(file);
+fs.chmodSync(file, 0o600);
+db.pragma('journal_mode=WAL');
+const app = Fastify({logger:false});
+await app.register(issueRoutes, {db, authenticate:authenticateRequest, isAdmin, isBlocked:()=>({blocked:false})});
+app.get('/health',async()=>({status:'ok',mode:'local-issue-preview'}));
+const address = await app.listen({host:'127.0.0.1',port:3031});
+console.log(`Local issue backend: ${address}; reports stored in .local/issue-reports.db`);
+for (const signal of ['SIGINT','SIGTERM']) process.on(signal,async()=>{await app.close();db.close();process.exit(0)});

@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from './button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { ChevronDownIcon, DotIcon, InfoIcon, LockIcon, SettingsIcon } from 'lucide-react';
+import { ChevronDownIcon, CloudIcon, DotIcon, HardDriveDownloadIcon, InfoIcon, LockIcon, SettingsIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from './dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -13,6 +13,8 @@ import { Separator } from './separator';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Slider } from './slider';
 import { useAuth } from '@/components/auth-provider';
+import { ReportIssueButton } from '@/components/report-issue';
+import { useDownloadMode } from '@/lib/download-mode-provider';
 
 const losslessCodecs = ['FLAC', 'ALAC', 'WAV'];
 
@@ -25,6 +27,8 @@ const qualityMap = {
 const SettingsForm = () => {
     const { settings, setSettings, resetSettings } = useSettings();
     const { isGuest } = useAuth();
+    const { localPolicy } = useDownloadMode();
+    const localOnly = process.env.NEXT_PUBLIC_CLOUD_DOWNLOADS_DISABLED === 'true';
 
     const [open, setOpen] = useState(false);
 
@@ -52,7 +56,7 @@ const SettingsForm = () => {
             >
                 <SettingsIcon className='w-4 h-4' />
             </Button>
-            <SheetContent className='flex flex-col gap-4 overflow-hidden'>
+            <SheetContent data-settings-panel className='flex flex-col gap-4 overflow-hidden'>
                 <div className='flex flex-col gap-4 pt-4 h-full overflow-y-scroll scrollbar-hide'>
                     <SheetHeader>
                         <div className='flex flex-col my-1'>
@@ -87,6 +91,46 @@ const SettingsForm = () => {
                                 </DropdownMenuRadioGroup>
                             </DropdownMenuContent>
                         </DropdownMenu>
+                        <div className='flex items-center gap-2 pt-2'>
+                            <div className='flex flex-col'>
+                                <p className='font-medium'>Opening animation</p>
+                                <p className='text-xs text-muted-foreground'>
+                                    If enabled (default), the logo animation plays when the site loads. Takes effect on the next reload.
+                                </p>
+                            </div>
+                            <Checkbox
+                                checked={settings.splashScreen}
+                                onCheckedChange={(checked: boolean) => setSettings((settings) => ({ ...settings, splashScreen: checked }))}
+                            />
+                        </div>
+                    </SheetHeader>
+                    <Separator />
+                    <SheetHeader className='space-y-3'>
+                        <div className='flex flex-col my-1'>
+                            <SheetTitle>Download Mode</SheetTitle>
+                            <SheetDescription>Choose where downloads are prepared</SheetDescription>
+                        </div>
+                        <div className='grid grid-cols-2 gap-2'>
+                            {([
+                                { value: 'cloud', label: 'Cloud', icon: CloudIcon },
+                                { value: 'local', label: 'Local', icon: HardDriveDownloadIcon },
+                            ] as const).map((option) => (
+                                <Button
+                                    key={option.value}
+                                    type='button'
+                                    variant={(localPolicy.enabled ? 'local' : localOnly ? 'local' : settings.downloadMode) === option.value ? 'default' : 'outline'}
+                                    disabled={(localPolicy.enabled && option.value === 'cloud') || (localOnly && option.value === 'cloud')}
+                                    className='h-auto justify-start gap-2 px-3 py-2'
+                                    onClick={() => setSettings((prev) => ({ ...prev, downloadMode: option.value }))}
+                                >
+                                    <option.icon className='h-4 w-4 shrink-0' />
+                                    <span>{option.label}</span>
+                                </Button>
+                            ))}
+                        </div>
+                        <p className='text-xs text-muted-foreground'>
+                            {localPolicy.enabled ? localPolicy.message : localOnly ? 'Cloud downloads are temporarily unavailable. Downloads are prepared locally on your device. Please sign in to download.' : 'Local saves only library metadata. Cloud keeps the file available from your library.'}
+                        </p>
                     </SheetHeader>
                     <Separator />
                     <SheetHeader className='space-y-3'>
@@ -431,6 +475,12 @@ const SettingsForm = () => {
                             <p>{Math.round(settings.albumArtQuality * 100)}%</p>
                         </div>
                     </SheetHeader>
+                    <Separator />
+                    <section aria-labelledby='settings-help-title' className='space-y-2'>
+                        <h2 id='settings-help-title' className='font-medium'>Help &amp; support</h2>
+                        <p className='text-xs text-muted-foreground'>Found a problem? Let the ARCOD team know.</p>
+                        <ReportIssueButton />
+                    </section>
                     <Button variant='destructive' onClick={resetSettings}>
                         Reset Settings
                     </Button>

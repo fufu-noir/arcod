@@ -1,15 +1,22 @@
 import type { NextConfig } from 'next';
 
-const cloudfrontDomain = process.env.NEXT_PUBLIC_AWS_CLOUDFRONT_DOMAIN || '';
-
 const nextConfig: NextConfig = {
     output: 'standalone',
+    outputFileTracingRoot: process.cwd(),
     poweredByHeader: false,
     eslint: {
         ignoreDuringBuilds: true,
     },
-    typescript: {
-        ignoreBuildErrors: true,
+    async headers() {
+        return [
+            {
+                source: '/:path*',
+                headers: [
+                    { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+                    { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
+                ],
+            },
+        ];
     },
     images: {
         unoptimized: true,
@@ -34,15 +41,7 @@ const nextConfig: NextConfig = {
                 port: '',
                 pathname: '**',
                 search: ''
-            },
-            // CloudFront domain for download covers (set via env)
-            ...(cloudfrontDomain ? [{
-                protocol: 'https' as const,
-                hostname: cloudfrontDomain,
-                port: '',
-                pathname: '**',
-                search: ''
-            }] : [])
+            }
         ]
     }
 };

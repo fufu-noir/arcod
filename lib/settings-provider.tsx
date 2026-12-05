@@ -3,6 +3,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 
 export interface SettingsProps {
     background: 'particles' | 'solid' | 'futuristic';
+    downloadMode: 'cloud' | 'local';
     embedLyrics: boolean;
     lyricsMode: 'embedded' | 'sidecar';
     downloadBooklet: boolean;
@@ -17,12 +18,22 @@ export interface SettingsProps {
     explicitContent: boolean;
     albumArtSize: number;
     albumArtQuality: number;
+    /**
+     * Opening splash animation. Read twice: by React for the settings toggle, and by an
+     * inline script in the document head that hides the splash before the first paint —
+     * see SPLASH_GATE_SCRIPT in app/layout.tsx.
+     */
+    splashScreen: boolean;
 }
+
+/** localStorage key holding the whole settings blob. */
+export const SETTINGS_STORAGE_KEY = 'arcod-settings';
 
 export const nameVariables = ['artists', 'name', 'album', 'year', 'track', 'disc', 'genre', 'version'];
 
 const defaultSettings: SettingsProps = {
     background: 'futuristic',
+    downloadMode: 'cloud',
     embedLyrics: true,
     lyricsMode: 'embedded',
     downloadBooklet: false,
@@ -36,7 +47,8 @@ const defaultSettings: SettingsProps = {
     fixMD5: true,
     explicitContent: true,
     albumArtSize: 1200,
-    albumArtQuality: 0.8
+    albumArtQuality: 0.8,
+    splashScreen: true
 };
 
 // Guest users are locked to MP3 320kbps — no other codec available
@@ -60,7 +72,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const [mounted, setMounted] = useState(false);
 
     useEffect(() => {
-        const saved = localStorage.getItem('arcod-settings');
+        const saved = localStorage.getItem(SETTINGS_STORAGE_KEY);
         if (saved) {
             try {
                 const parsed = JSON.parse(saved);
@@ -74,7 +86,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     useEffect(() => {
         if (mounted) {
-            localStorage.setItem('arcod-settings', JSON.stringify(settings));
+            localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
         }
     }, [settings, mounted]);
 

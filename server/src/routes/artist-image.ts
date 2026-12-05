@@ -1,5 +1,6 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import db from '../db/client.js';
+import { checkGenericRouteRateLimit, getClientIP } from '../services/antibot.js';
 
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
@@ -31,8 +32,19 @@ async function searchDeezerArtistImage(name: string): Promise<string | null> {
 export async function artistImageRoutes(fastify: FastifyInstance) {
     fastify.get('/artist-image', async (req: FastifyRequest<{ Querystring: { name?: string } }>, reply: FastifyReply) => {
         const name = (req.query.name || '').trim();
-        if (!name || name.length < 1) {
+        if (!name || name.length < 1 || name.length > 200) {
             return reply.code(400).send({ error: 'name query param is required' });
+        }
+
+        const limit = checkGenericRouteRateLimit({
+            bucket: 'artist-image',
+            ip: getClientIP(req),
+            ipPerMinute: 30,
+            ipPerHour: 500,
+        });
+        if (!limit.allowed) {
+            if (limit.retryAfterSeconds) reply.header('Retry-After', String(limit.retryAfterSeconds));
+            return reply.code(429).send({ error: 'Too many artist image requests' });
         }
 
         const lookupKey = normalizeLookupKey(name);
@@ -53,6 +65,13 @@ export async function artistImageRoutes(fastify: FastifyInstance) {
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(lookupKey) DO UPDATE SET artistName = excluded.artistName, imageUrl = excluded.imageUrl, cachedAt = excluded.cachedAt
             `).run(lookupKey, name, imageUrl, Date.now());
+            db.prepare(`
+                DELETE FROM artist_images
+                WHERE lookupKey IN (
+                    SELECT lookupKey FROM artist_images ORDER BY cachedAt ASC
+                    LIMIT MAX(0, (SELECT COUNT(*) FROM artist_images) - 50000)
+                )
+            `).run();
 
             reply.header('Cache-Control', 'public, max-age=86400, s-maxage=604800');
             return reply.send({ imageUrl, cached: false });

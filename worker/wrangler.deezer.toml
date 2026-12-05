@@ -1,0 +1,12 @@
+name = "arcod-deezer-metadata"
+main = "src/deezer-metadata.mjs"
+account_id = "1b9c89e9d46249488692899ac00ecb47"
+compatibility_date = "2026-11-15"
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "arcod.xyz/_internal/deezer/*", zone_id = "f1d8e5018269233064e98681e3bc8de6" }
+]
+
+[observability]
+enabled = false
